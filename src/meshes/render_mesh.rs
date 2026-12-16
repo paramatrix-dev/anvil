@@ -568,4 +568,28 @@ mod tests {
         assert!(mesh.points().is_empty());
         assert!(mesh.indices().is_empty());
     }
+    #[test]
+    fn face_with_hole() {
+        let face = Square::from_size(2.m())
+            .subtract(&Circle::from_radius(0.5.m()))
+            .to_face(Plane::xy())
+            .unwrap();
+        let mesh = RenderMesh::try_from((face, 1.mm())).unwrap();
+        assert_mesh_is_consistent(&mesh);
+        assert_relative_eq!(mesh.area(), 4. - f64::consts::PI / 4., max_relative = 1e-2);
+    }
+
+    #[test]
+    fn face_of_merged_sketches() {
+        let face = Rectangle::from_corners(point!(0, 0), point!(1.m(), 1.m()))
+            .add(&Rectangle::from_corners(
+                point!(1.m(), 0.m()),
+                point!(2.m(), 1.m()),
+            ))
+            .to_face(Plane::xy())
+            .unwrap();
+        let mesh = RenderMesh::try_from(face).unwrap();
+        assert_mesh_is_consistent(&mesh);
+        assert_relative_eq!(mesh.area(), 2., max_relative = 1e-9);
+    }
 }

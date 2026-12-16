@@ -309,10 +309,25 @@ impl Sketch {
     }
 
     /// Try to convert this `Sketch` into a `Face`.
+    ///
+    /// If the `Sketch` is empty, an `Err(Error::EmptySketch)` is returned. If it consists of
+    /// multiple areas that do not touch, an `Err(Error::DisjointSketch)` is returned.
     pub fn to_face(self, plane: Plane) -> Result<Face, Error> {
-        Ok(Face::from_occt(ffi::TopoDS_cast_to_face(
-            self.to_occt(plane)?.as_ref().unwrap(),
-        )))
+        let shape = self.to_occt(plane)?;
+        let mut unifier = ffi::ShapeUpgrade_UnifySameDomain_ctor(&shape, true, true, false);
+        unifier.pin_mut().Build();
+
+        let mut explorer =
+            ffi::TopExp_Explorer_ctor(unifier.Shape(), ffi::TopAbs_ShapeEnum::TopAbs_FACE);
+        if !explorer.More() {
+            return Err(Error::EmptySketch);
+        }
+        let face = Face::from_occt(ffi::TopoDS_cast_to_face(explorer.Current()));
+        explorer.pin_mut().Next();
+        if explorer.More() {
+            return Err(Error::DisjointSketch);
+        }
+        Ok(face)
     }
 
     pub(crate) fn from_edges(edges: Vec<Edge>) -> Self {
@@ -939,5 +954,28 @@ mod tests {
         let square = Square::from_size(1.m()).move_to(point!(2.5.m(), 0.m()));
         let pattern = square.circular_pattern(point!(0, 0), 12);
         assert_relative_eq!(area(&pattern), 12., max_relative = 1e-9)
+    }
+    #[test]
+    fn to_face_with_hole() {
+        let sketch = Square::from_size(2.m()).subtract(&Circle::from_radius(0.5.m()));
+        assert!(sketch.to_face(Plane::xy()).is_ok())
+    }
+
+    #[test]
+    fn to_face_merged_sketches() {
+        let sketch = Rectangle::from_corners(point!(0, 0), point!(1.m(), 1.m())).add(
+            &Rectangle::from_corners(point!(1.m(), 0.m()), point!(2.m(), 1.m())),
+        );
+        assert!(sketch.to_face(Plane::xy()).is_ok())
+    }
+
+    #[test]
+    fn to_face_disjoint_sketches() {
+        let square = Square::from_size(1.m());
+        let sketch = square.add(&square.move_to(point!(3.m(), 0.m())));
+        assert!(matches!(
+            sketch.to_face(Plane::xy()),
+            Err(Error::DisjointSketch)
+        ))
     }
 }
