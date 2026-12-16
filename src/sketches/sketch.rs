@@ -379,7 +379,7 @@ fn occt_center(occt: &ffi::TopoDS_Shape) -> Point<3> {
     Point::<3>::new([
         centre_of_mass.X().m(),
         centre_of_mass.Y().m(),
-        centre_of_mass.X().m(),
+        centre_of_mass.Z().m(),
     ])
 }
 
@@ -830,5 +830,25 @@ mod tests {
             point!((2.5 / 3.).m(), (2.5 / 3.).m()),
             max_relative = 1e-9
         )
+    }
+    #[test]
+    fn scale_sketch_not_at_origin_stays_in_plane() {
+        let sketch = Square::from_size(1.m())
+            .move_to(point!(3.m(), 0.m()))
+            .scale(2.);
+        assert_eq!(
+            sketch.extrude(Plane::xy(), 1.m()),
+            Ok(Cuboid::from_corners(
+                point!(2.m(), -1.m(), 0.m()),
+                point!(4.m(), 1.m(), 1.m())
+            ))
+        )
+    }
+
+    #[test]
+    fn scale_keeps_center_and_scales_area() {
+        let sketch = stadium().move_to(point!(3.m(), 1.m()));
+        assert_eq!(sketch.scale(2.).center(), sketch.center());
+        assert_relative_eq!(area(&sketch.scale(2.)), 4. * (4. + PI), max_relative = 1e-9);
     }
 }
