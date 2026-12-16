@@ -38,12 +38,16 @@ impl Part {
     }
 }
 
+/// Round a number to a certain number of digits after the decimal point.
 fn round(x: f64, n_digits: u8) -> f64 {
-    (x * f64::from(10 ^ n_digits)).round() / f64::from(10 ^ n_digits)
+    let factor = 10f64.powi(n_digits.into());
+    (x * factor).round() / factor
 }
 #[cfg(test)]
 mod tests {
-    use crate::{Cuboid, Error, IntoLength, Part, point};
+    use approx::assert_relative_eq;
+
+    use crate::{Cuboid, Error, IntoLength, Part, Sphere, point};
 
     #[test]
     fn centre_at_origin() {
@@ -59,5 +63,35 @@ mod tests {
     #[test]
     fn empty() {
         assert_eq!(Part::empty().center(), Err(Error::EmptyPart))
+    }
+    #[test]
+    fn centre_at_fraction_of_meter() {
+        let cuboid = Cuboid::from_corners(point!(0, 0, 0), point!(1.m(), 1.m(), 1.m()));
+        assert_eq!(cuboid.center(), Ok(point!(0.5.m(), 0.5.m(), 0.5.m())))
+    }
+
+    #[test]
+    fn centre_of_l_shape() {
+        let part = Cuboid::from_corners(point!(0, 0, 0), point!(2.m(), 1.m(), 1.m())).add(
+            &Cuboid::from_corners(point!(0.m(), 1.m(), 0.m()), point!(1.m(), 2.m(), 1.m())),
+        );
+        assert_relative_eq!(
+            part.center().unwrap(),
+            point!((2.5 / 3.).m(), (2.5 / 3.).m(), 0.5.m()),
+            max_relative = 1e-8
+        )
+    }
+
+    #[test]
+    fn centre_of_hemisphere() {
+        let hemisphere = Sphere::from_radius(1.m()).intersect(&Cuboid::from_corners(
+            point!(-2.m(), -2.m(), 0.m()),
+            point!(2.m(), 2.m(), 2.m()),
+        ));
+        assert_relative_eq!(
+            hemisphere.center().unwrap(),
+            point!(0.m(), 0.m(), 0.375.m()),
+            epsilon = 1e-6
+        )
     }
 }

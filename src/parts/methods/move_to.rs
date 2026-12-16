@@ -67,4 +67,12 @@ mod tests {
             Part::empty()
         )
     }
+    #[test]
+    fn part_not_centered_at_origin() {
+        let cuboid = Cuboid::from_corners(point!(0, 0, 0), point!(1.m(), 1.m(), 1.m()));
+        assert_eq!(
+            cuboid.move_to(Point::<3>::origin()),
+            Cuboid::from_dim(1.m(), 1.m(), 1.m())
+        )
+    }
 }
