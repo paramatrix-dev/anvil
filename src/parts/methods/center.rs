@@ -1,7 +1,7 @@
 use opencascade_sys::ffi;
 use uom::si::length::meter;
 
-use crate::{Error, Length, Part, Point, point};
+use crate::{Error, Length, Part, Point, core::round, point};
 
 impl Part {
     /// Return the center of mass of the `Part`.
@@ -36,12 +36,6 @@ impl Part {
             None => Err(Error::EmptyPart),
         }
     }
-}
-
-/// Round a number to a certain number of digits after the decimal point.
-fn round(x: f64, n_digits: u8) -> f64 {
-    let factor = 10f64.powi(n_digits.into());
-    (x * factor).round() / factor
 }
 #[cfg(test)]
 mod tests {
