@@ -7,6 +7,7 @@ mod length;
 mod path;
 mod plane;
 mod point;
+mod rotation;
 mod round;
 
 pub use angle::{Angle, IntoAngle};

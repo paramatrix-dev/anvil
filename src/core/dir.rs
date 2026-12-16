@@ -59,6 +59,11 @@ impl<const DIM: usize> Dir<DIM> {
         }
     }
 
+    /// Return the `Dir` that points in the opposite direction.
+    pub(crate) fn reversed(&self) -> Self {
+        Self(self.0.map(|component| -component))
+    }
+
     /// Return the components of this `Dir`, which form a vector with a length of one.
     pub(crate) fn components(&self) -> [f64; DIM] {
         self.0
