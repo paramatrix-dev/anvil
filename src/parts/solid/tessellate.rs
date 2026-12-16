@@ -472,6 +472,31 @@ mod tests {
     }
 
     #[test]
+    fn combined_solids_stay_watertight() {
+        let block = Solid::cuboid(point!(-1.m(), -1.m(), -1.m()), 2.m(), 2.m(), 2.m()).unwrap();
+        let sphere = Solid::sphere(1.m()).unwrap();
+        let corner = Solid::cuboid(point!(0, 0, 0), 2.m(), 2.m(), 2.m()).unwrap();
+        let beside = sphere.translated(point!(1.m(), 0.m(), 0.m()));
+        let cases = [
+            block.subtract(&Solid::cylinder(0.5.m(), 4.m()).unwrap()),
+            block.add(&Solid::cylinder(0.5.m(), 4.m()).unwrap()),
+            sphere.intersect(&corner),
+            sphere.subtract(&corner),
+            sphere.add(&beside),
+            sphere.intersect(&beside),
+            block.subtract(&Solid::sphere(0.5.m()).unwrap()),
+        ];
+        for case in cases {
+            let solid = case.unwrap().unwrap();
+            let meshes = solid.tessellate(5.mm());
+            assert!(is_watertight(&meshes));
+            assert_normals_match_triangles(&meshes);
+            let exact = solid.volume().get::<uom::si::volume::cubic_meter>();
+            assert_relative_eq!(enclosed_volume(&meshes), exact, max_relative = 2e-2);
+        }
+    }
+
+    #[test]
     fn tolerance_larger_than_the_solid() {
         let meshes = Solid::cylinder(1.m(), 2.m()).unwrap().tessellate(5.m());
         assert!(is_watertight(&meshes));
