@@ -1,7 +1,8 @@
-use crate::{Point, core::tolerance::COINCIDENCE, sketches::Region};
+use crate::{Point, core::tolerance::COINCIDENCE};
 
 use super::{
-    Defect, EdgeId, EdgeUse, FaceId, Solid, SolidEdge, SolidFace, Span, VertexId, chart::Chart,
+    Defect, EdgeId, EdgeUse, FaceId, Region, Solid, SolidEdge, SolidFace, Span, VertexId,
+    chart::Chart,
 };
 
 impl Solid {

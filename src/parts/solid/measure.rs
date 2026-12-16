@@ -13,10 +13,12 @@ use crate::{
     Axis, Dir, Length, Point,
     core::{quadrature::gauss_legendre, tolerance::NEGLIGIBLE_AREA},
     faces::Surface,
-    sketches::Segment,
 };
 
-use super::{Curve, EdgeUse, Solid, SolidFace, cross, triple_product, turned};
+use super::{
+    Curve, EdgeUse, Segment, Solid, SolidFace, Span, angle_on_ellipse, bow::Bow, cross,
+    triple_product, turned,
+};
 
 /// A volume multiplied by a coordinate of its center of mass.
 type Moment = <Volume as Mul<Length>>::Output;
@@ -133,6 +135,13 @@ impl Solid {
             flatten(self.vertices[start.0]),
             flatten(self.vertices[end.0]),
         );
+        if let Curve::Ellipse { .. } = self.edges[edge_use.edge.0].curve {
+            return self
+                .spans(edge_use)
+                .into_iter()
+                .filter_map(|span| flat_ellipse(span, &flatten))
+                .collect();
+        }
         match self.edges[edge_use.edge.0].curve {
             Curve::Line => vec![Segment::Line { start, end }],
             Curve::Circle { center, normal } => {
@@ -167,9 +176,18 @@ impl Solid {
         let mut share = Share::none();
 
         for edge_use in face.boundaries.iter().flatten() {
-            // straight edges on a cylinder are parallel to its axis and have no strip
-            let Curve::Circle { normal, .. } = self.edges[edge_use.edge.0].curve else {
-                continue;
+            let normal = match self.edges[edge_use.edge.0].curve {
+                // straight edges on a cylinder are parallel to its axis and have no strip
+                Curve::Line => continue,
+                Curve::Circle { normal, .. } => normal,
+                // an ellipse around a cylinder turns around the axis at the same rate as its
+                // angle changes
+                Curve::Ellipse { major, minor, .. } => {
+                    let Some(normal) = Curve::ellipse_normal(major, minor) else {
+                        continue;
+                    };
+                    normal
+                }
             };
             let turns_with_axis = (normal.dot(axis.direction) > 0.) != edge_use.reversed;
             let direction = if turns_with_axis { 1. } else { -1. };
@@ -205,6 +223,30 @@ impl Solid {
         }
         share
     }
+}
+
+/// Return a piece of an ellipse on a plane in the coordinates of the plane.
+pub(super) fn flat_ellipse(span: Span, flatten: impl Fn(Point<3>) -> Point<2>) -> Option<Segment> {
+    let Curve::Ellipse {
+        center,
+        major,
+        minor,
+    } = span.curve
+    else {
+        return None;
+    };
+    let from = angle_on_ellipse(center, major, minor, span.start).get::<radian>();
+    Some(Segment::Bent {
+        start: flatten(span.start),
+        end: flatten(span.end),
+        bend: Bow::Ellipse {
+            center: flatten(center),
+            major: flatten(center + major) - flatten(center),
+            minor: flatten(center + minor) - flatten(center),
+        },
+        from,
+        to: from + span.sweep().get::<radian>(),
+    })
 }
 
 /// Return the share of a face on a sphere.
@@ -458,6 +500,36 @@ pub(super) mod tests {
             ],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn volume_and_center_of_a_slanted_rod() {
+        let rod = slanted_rod(2., 1., 4.);
+        assert_relative_eq!(volume(&rod), PI * 4. * 2.5, max_relative = 1e-11);
+        let expected = point!(
+            (0.75 * 4. / 10.).m(),
+            0.m(),
+            (1.25 + 0.75 * 0.75 * 4. / 20.).m()
+        );
+        assert_abs_diff_eq!(rod.center(), expected, epsilon = 1e-11);
+    }
+
+    #[test]
+    fn slanted_rod_away_from_the_origin() {
+        let axis = Axis::<3>::new(point!(1.m(), -1.m(), 0.5.m()), dir!(3, 2, 1));
+        let rod = slanted_rod(2., 1., 4.)
+            .rotated_around(axis, 77.deg())
+            .translated(point!(5.m(), -3.m(), 2.m()))
+            .scaled(point!(1.m(), 1.m(), 1.m()), -0.5);
+        assert_relative_eq!(volume(&rod), PI * 4. * 2.5 / 8., max_relative = 1e-10);
+        let center = point!(
+            (0.75 * 4. / 10.).m(),
+            0.m(),
+            (1.25 + 0.75 * 0.75 * 4. / 20.).m()
+        );
+        let moved = center.rotated_around(axis, 77.deg()) + point!(5.m(), -3.m(), 2.m());
+        let expected = point!(1.m(), 1.m(), 1.m()) + (moved - point!(1.m(), 1.m(), 1.m())) * -0.5;
+        assert_abs_diff_eq!(rod.center(), expected, epsilon = 1e-10);
     }
 
     #[test]

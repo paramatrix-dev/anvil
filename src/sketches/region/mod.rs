@@ -79,30 +79,6 @@ impl<B: Bend> Loop<B> {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Region<B: Bend = Straight>(Vec<Loop<B>>);
 impl Region {
-    /// Construct the `Region` enclosed by a closed chain of edges or return `None` if they do
-    /// not enclose an area.
-    pub(crate) fn from_edges(edges: &[Edge]) -> Option<Self> {
-        let mut segments: Vec<Segment> = edges.iter().flat_map(Segment::from_edge).collect();
-        if segments.len() < 2 {
-            return None;
-        }
-        // close gaps that are smaller than the length of the ignored edges
-        for index in 0..segments.len() {
-            let previous_end = segments[(index + segments.len() - 1) % segments.len()].end();
-            segments[index] = segments[index].with_start(previous_end);
-        }
-
-        let boundary = Loop(segments);
-        let area = boundary.signed_area();
-        if area.abs() < NEGLIGIBLE_AREA {
-            None
-        } else if area.is_sign_negative() {
-            Some(Self(vec![boundary.reversed()]))
-        } else {
-            Some(Self(vec![boundary]))
-        }
-    }
-
     /// Return this `Region` moved by a vector.
     pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
         Self(
@@ -141,6 +117,30 @@ impl Region {
 }
 
 impl<B: Bend> Region<B> {
+    /// Construct the `Region` enclosed by a closed chain of edges or return `None` if they do
+    /// not enclose an area.
+    pub(crate) fn from_edges(edges: &[Edge]) -> Option<Self> {
+        let mut segments: Vec<Segment<B>> = edges.iter().flat_map(Segment::from_edge).collect();
+        if segments.len() < 2 {
+            return None;
+        }
+        // close gaps that are smaller than the length of the ignored edges
+        for index in 0..segments.len() {
+            let previous_end = segments[(index + segments.len() - 1) % segments.len()].end();
+            segments[index] = segments[index].with_start(previous_end);
+        }
+
+        let boundary = Loop(segments);
+        let area = boundary.signed_area();
+        if area.abs() < NEGLIGIBLE_AREA {
+            None
+        } else if area.is_sign_negative() {
+            Some(Self(vec![boundary.reversed()]))
+        } else {
+            Some(Self(vec![boundary]))
+        }
+    }
+
     /// Return the area spanned by this `Region`.
     pub(crate) fn area(&self) -> Area {
         self.0.iter().fold(Area::new::<square_meter>(0.), |sum, l| {
@@ -303,9 +303,9 @@ mod tests {
 
     #[test]
     fn from_edges_without_area() {
-        assert_eq!(Region::from_edges(&[]), None);
+        assert_eq!(Region::<Straight>::from_edges(&[]), None);
         assert_eq!(
-            Region::from_edges(&[
+            Region::<Straight>::from_edges(&[
                 Edge::Line(point!(0, 0), point!(1.m(), 0.m())),
                 Edge::Line(point!(1.m(), 0.m()), point!(0, 0)),
             ]),

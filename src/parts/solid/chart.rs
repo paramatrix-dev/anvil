@@ -5,13 +5,17 @@ use core::f64::consts::PI;
 use uom::si::{angle::radian, f64::Area, length::meter};
 
 use crate::{
-    Axis, Dir, Edge, Length, Plane, Point,
-    core::tolerance::COINCIDENCE,
-    faces::Surface,
-    sketches::{Region, Segment, Track},
+    Angle, Axis, Dir, Edge, Length, Plane, Point, core::tolerance::COINCIDENCE, faces::Surface,
+    sketches::Bend,
 };
 
-use super::{Curve, Solid, SolidFace, Span, cross, measure::perpendicular_directions, turned};
+use super::{
+    Curve, Region, Segment, Solid, SolidFace, Span, Track, angle_on_ellipse,
+    bow::Bow,
+    cross,
+    measure::{flat_ellipse, perpendicular_directions},
+    point_on_ellipse, turned,
+};
 
 /// A directed line or circle in space without ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +29,15 @@ pub(crate) enum Trace {
         center: Point<3>,
         normal: Dir<3>,
         radius: Length,
+    },
+    /// A piece of an ellipse that runs from `major` towards `minor`, between two angles from
+    /// `major` as they appear when the ellipse is stretched into a circle.
+    Ellipse {
+        center: Point<3>,
+        major: Point<3>,
+        minor: Point<3>,
+        from: Angle,
+        to: Angle,
     },
 }
 impl Trace {
@@ -43,6 +56,19 @@ impl Trace {
                 normal: normal.reversed(),
                 radius,
             },
+            Self::Ellipse {
+                center,
+                major,
+                minor,
+                from,
+                to,
+            } => Self::Ellipse {
+                center,
+                major,
+                minor: minor * -1.,
+                from: -to,
+                to: -from,
+            },
         }
     }
 
@@ -50,7 +76,41 @@ impl Trace {
         match *self {
             Self::Line { .. } => Curve::Line,
             Self::Circle { center, normal, .. } => Curve::Circle { center, normal },
+            Self::Ellipse {
+                center,
+                major,
+                minor,
+                ..
+            } => Curve::Ellipse {
+                center,
+                major,
+                minor,
+            },
         }
+    }
+
+    /// Return the pieces of an ellipse between its ends, each of which is at most half of it.
+    fn halves(&self) -> Vec<Span> {
+        let Self::Ellipse {
+            center,
+            major,
+            minor,
+            from,
+            to,
+        } = *self
+        else {
+            return vec![];
+        };
+        let halfway = (from + to) / 2.;
+        let at = |angle: Angle| point_on_ellipse(center, major, minor, angle);
+        [(from, halfway), (halfway, to)]
+            .into_iter()
+            .map(|(start, end)| Span {
+                start: at(start),
+                end: at(end),
+                curve: self.curve(),
+            })
+            .collect()
     }
 
     /// Return a point on a circle by its angle from an arbitrary but fixed start.
@@ -68,6 +128,13 @@ impl Trace {
                 normal,
                 radius,
             } => Self::point_at(center, normal, radius, 0.),
+            Self::Ellipse {
+                center,
+                major,
+                minor,
+                from,
+                to,
+            } => Some(point_on_ellipse(center, major, minor, (from + to) / 2.)),
         }
     }
 
@@ -78,6 +145,17 @@ impl Trace {
             Self::Circle { center, normal, .. } => turned(normal, point - center)
                 .direction_from(Point::<3>::origin())
                 .ok(),
+            Self::Ellipse {
+                center,
+                major,
+                minor,
+                ..
+            } => {
+                let angle = angle_on_ellipse(center, major, minor, point);
+                (minor * angle.cos().value - major * angle.sin().value)
+                    .direction_from(Point::<3>::origin())
+                    .ok()
+            }
         }
     }
 }
@@ -261,10 +339,30 @@ impl Chart {
         }
     }
 
-    /// Return a line or circle on the surface as it appears on the map or `None` if it is
-    /// neither a line nor a circle there.
-    pub(crate) fn track_of(&self, trace: Trace) -> Option<Track> {
+    /// Return a line, circle or ellipse on the surface as it appears on the map or `None` if it
+    /// is another kind of curve there.
+    ///
+    /// An ellipse that crosses the line where the map of a cylinder is cut open is divided
+    /// there.
+    pub(crate) fn tracks_of(&self, trace: Trace) -> Option<Vec<Track>> {
+        if let Trace::Ellipse { .. } = trace {
+            let tracks: Vec<Track> = trace
+                .halves()
+                .into_iter()
+                .flat_map(|half| self.segments_of(half))
+                .filter_map(|segment| match segment {
+                    Segment::Bent { bend, from, to, .. } => Some(Track::Bent { bend, from, to }),
+                    _ => None,
+                })
+                .collect();
+            return (!tracks.is_empty()).then_some(tracks);
+        }
+        self.track_of(trace).map(|track| vec![track])
+    }
+
+    fn track_of(&self, trace: Trace) -> Option<Track> {
         match (*self, trace) {
+            (_, Trace::Ellipse { .. }) => None,
             (Self::Plane(plane), Trace::Line { through, direction }) => Some(Track::Line {
                 through: through.to_2d(plane),
                 direction: Dir::<2>::try_from([direction.dot(plane.x()), direction.dot(plane.y())])
@@ -419,7 +517,75 @@ impl Chart {
                     .filter(|piece| piece.length() > COINCIDENCE)
                     .collect()
             }
-            (_, Curve::Ellipse { .. }) => vec![],
+            (Self::Plane(plane), Curve::Ellipse { .. }) => {
+                flat_ellipse(span, |point| point.to_2d(plane))
+                    .into_iter()
+                    .collect()
+            }
+            (
+                Self::Cylinder {
+                    axis,
+                    radius,
+                    toward,
+                    beside,
+                    flipped,
+                },
+                Curve::Ellipse {
+                    center,
+                    major,
+                    minor,
+                },
+            ) => {
+                let Some(normal) = Curve::ellipse_normal(major, minor) else {
+                    return vec![];
+                };
+                let steepness = normal.dot(axis.direction);
+                if steepness.abs() < 1e-9 {
+                    return vec![];
+                }
+                let side = if flipped { -1. } else { 1. };
+                let bend = Bow::Wave {
+                    radius,
+                    middle: (center - axis.origin).along(normal) / steepness,
+                    cosine: radius * (-toward.dot(normal) / steepness),
+                    sine: radius * (-beside.dot(normal) / steepness * side),
+                    mirrored: false,
+                };
+                // the direction in which the first coordinate changes along the ellipse
+                let direction = steepness.signum() * side;
+                let (start, end) = (self.flatten(span.start), self.flatten(span.end));
+                let tolerance: f64 = (COINCIDENCE / radius).into();
+                let mut from: f64 = (start.x() / radius).into();
+                if from.abs() > PI - tolerance {
+                    // on the cut, the piece starts at the end of the map it leads away from
+                    from = -PI * direction;
+                }
+                let to = from + span.sweep().get::<radian>() * direction;
+                let piece = |from: f64, to: f64, start: Length, end: Length| Segment::Bent {
+                    start: Point::<2>::new([radius * from, start]),
+                    end: Point::<2>::new([radius * to, end]),
+                    bend,
+                    from,
+                    to,
+                };
+                let pieces = if to.abs() > PI + tolerance {
+                    let edge = PI * direction;
+                    let on_cut = bend.point_at(edge).y();
+                    vec![
+                        piece(from, edge, start.y(), on_cut),
+                        piece(-edge, to - edge * 2., on_cut, end.y()),
+                    ]
+                } else if to.abs() > PI - tolerance {
+                    vec![piece(from, PI * direction, start.y(), end.y())]
+                } else {
+                    vec![piece(from, to, start.y(), end.y())]
+                };
+                pieces
+                    .into_iter()
+                    .filter(|piece| piece.length() > COINCIDENCE)
+                    .collect()
+            }
+            (Self::Sphere { .. }, Curve::Ellipse { .. }) => vec![],
             (Self::Sphere { .. }, Curve::Line) => vec![],
             (Self::Sphere { .. }, Curve::Circle { .. }) => self
                 .within_reach(span)
@@ -495,11 +661,67 @@ impl Chart {
             .collect()
     }
 
-    /// Return a line or arc on the map as the piece of a line or circle it stands for or `None`
-    /// if it stands for another kind of curve.
+    /// Return a piece of a boundary on the map as the piece of a line, circle or ellipse it
+    /// stands for or `None` if it stands for another kind of curve.
     pub(crate) fn span_of(&self, segment: Segment) -> Option<Span> {
         let (start, end) = (self.lift(segment.start()), self.lift(segment.end()));
         let curve = match (*self, segment) {
+            (
+                Self::Plane(plane),
+                Segment::Bent {
+                    bend:
+                        Bow::Ellipse {
+                            center,
+                            major,
+                            minor,
+                        },
+                    from,
+                    to,
+                    ..
+                },
+            ) => {
+                let lifted = |displacement: Point<2>| {
+                    plane.x() * displacement.x() + plane.y() * displacement.y()
+                };
+                Curve::Ellipse {
+                    center: center.to_3d(plane),
+                    major: lifted(major),
+                    minor: lifted(minor) * (to - from).signum(),
+                }
+            }
+            (
+                Self::Cylinder {
+                    axis,
+                    radius,
+                    toward,
+                    beside,
+                    flipped,
+                },
+                Segment::Bent {
+                    bend:
+                        Bow::Wave {
+                            middle,
+                            cosine,
+                            sine,
+                            mirrored,
+                            ..
+                        },
+                    from,
+                    to,
+                    ..
+                },
+            ) => {
+                // the angle around the axis rises with the position along the wave unless the
+                // map is seen from inside or mirrored
+                let side = if flipped != mirrored { -1. } else { 1. };
+                Curve::ellipse(
+                    axis.origin + axis.direction * middle,
+                    toward * radius + axis.direction * cosine,
+                    (beside * radius + axis.direction * (sine * side))
+                        * (side * (to - from).signum()),
+                )
+            }
+            (_, Segment::Bent { .. }) => return None,
             (Self::Plane(_), Segment::Line { .. }) => Curve::Line,
             (
                 Self::Plane(plane),
@@ -792,7 +1014,7 @@ mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
     use uom::si::area::square_meter;
 
-    use super::super::measure::tests::dome;
+    use super::super::measure::tests::{dome, slanted_rod};
     use super::*;
     use crate::{Angle, IntoLength, backend, dir, point};
 
@@ -1021,5 +1243,94 @@ mod tests {
         assert_abs_diff_eq!(lifted.start, span.start, epsilon = 1e-12);
         assert_abs_diff_eq!(lifted.end, span.end, epsilon = 1e-12);
         assert_abs_diff_eq!(lifted.point_at(0.5), span.point_at(0.5), epsilon = 1e-12);
+    }
+
+    #[test]
+    fn faces_that_end_in_an_ellipse() {
+        let rod = slanted_rod(1., 1., 3.);
+        let areas: Vec<f64> = rod
+            .faces()
+            .iter()
+            .map(|face| {
+                rod.face_region(face)
+                    .unwrap()
+                    .1
+                    .area()
+                    .get::<square_meter>()
+            })
+            .collect();
+        let expected = [PI, PI * 2f64.sqrt(), 2. * PI, 2. * PI];
+        for (area, expected) in areas.iter().zip(expected) {
+            assert_relative_eq!(*area, expected, max_relative = 1e-11);
+        }
+    }
+
+    #[test]
+    fn ellipses_keep_their_place_when_flattened_and_lifted() {
+        let rod = slanted_rod(1., 1., 3.).rotated_around(
+            Axis::<3>::new(point!(1.m(), 0.m(), 2.m()), dir!(1, 2, 3)),
+            Angle::HALF_TURN / 3.,
+        );
+        for face in rod.faces() {
+            let (chart, region) = rod.face_region(face).unwrap();
+            let behind = chart.seen_from_behind().unwrap();
+            for segment in region.segments() {
+                let span = chart.span_of(*segment).unwrap();
+                let on_segment = chart.lift(segment.point_at(0.3));
+                assert_abs_diff_eq!(span.point_at(0.3), on_segment, epsilon = 1e-12);
+                assert!(face.surface.contains(span.point_at(0.3)));
+
+                let reversed = behind.span_of(segment.seen_from_behind()).unwrap();
+                assert_abs_diff_eq!(reversed.point_at(0.7), on_segment, epsilon = 1e-12);
+
+                let again = chart.segments_of(span);
+                assert_eq!(again.len(), 1);
+                assert_abs_diff_eq!(
+                    again[0].point_at(0.3),
+                    segment.point_at(0.3),
+                    epsilon = 1e-12
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ellipse_around_a_cylinder_is_divided_where_the_map_is_cut_open() {
+        let rod = slanted_rod(1., 1., 3.);
+        let (chart, _) = rod.face_region(&rod.faces()[2]).unwrap();
+        let Curve::Ellipse {
+            center,
+            major,
+            minor,
+        } = rod.edges()[4].curve
+        else {
+            panic!("not an ellipse");
+        };
+        let whole = Trace::Ellipse {
+            center,
+            major,
+            minor,
+            from: Angle::HALF_TURN / 4.,
+            to: Angle::HALF_TURN * 2.25,
+        };
+        for trace in [whole, whole.reversed()] {
+            let tracks = chart.tracks_of(trace).unwrap();
+            assert_eq!(tracks.len(), 3);
+            let mut turned = 0.;
+            for track in tracks {
+                let Track::Bent { bend, from, to } = track else {
+                    panic!("not a curve");
+                };
+                assert!(from.abs() <= PI + 1e-12 && to.abs() <= PI + 1e-12);
+                let on_surface = chart.lift(bend.point_at((from + to) / 2.));
+                let angle = angle_on_ellipse(center, major, minor, on_surface);
+                let on_ellipse = point_on_ellipse(center, major, minor, angle);
+                assert_abs_diff_eq!(on_surface, on_ellipse, epsilon = 1e-12);
+                turned += to - from;
+            }
+            // the wall is seen from outside, where the ellipse of the rod runs to the left
+            let expected = if trace == whole { 2. * PI } else { -2. * PI };
+            assert_relative_eq!(turned, expected, max_relative = 1e-12);
+        }
     }
 }

@@ -1,6 +1,4 @@
-use crate::sketches::Region;
-
-use super::{Defect, Solid, Unsupported, chart::Chart, section::Beside};
+use super::{Defect, Region, Solid, Unsupported, chart::Chart, section::Beside};
 
 /// The ways to combine two solids.
 #[derive(Clone, Copy, Debug, PartialEq)]

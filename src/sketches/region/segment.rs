@@ -76,6 +76,52 @@ pub(crate) enum Segment<B: Bend = Straight> {
     },
 }
 impl Segment {
+    pub(crate) fn to_edge(self) -> Edge {
+        match self {
+            Self::Line { start, end } => Edge::Line(start, end),
+            Self::Arc { start, end, .. } => Edge::Arc(start, self.midpoint(), end),
+            Self::Bent { bend, .. } => match bend {},
+        }
+    }
+
+    pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
+        self.mapped(|point| point + displacement)
+    }
+
+    /// Return this segment rotated counter-clockwise around a point.
+    pub(crate) fn rotated(&self, around: Point<2>, angle: Angle) -> Self {
+        self.mapped(|point| around + (point - around).rotated(angle))
+    }
+
+    /// Return this segment scaled by a factor relative to a fixed point.
+    pub(crate) fn scaled(&self, fixed_point: Point<2>, factor: f64) -> Self {
+        self.mapped(|point| fixed_point + (point - fixed_point) * factor)
+    }
+
+    /// Apply a transformation that preserves angles and orientation to all points.
+    fn mapped(&self, map: impl Fn(Point<2>) -> Point<2>) -> Self {
+        match *self {
+            Self::Line { start, end } => Self::Line {
+                start: map(start),
+                end: map(end),
+            },
+            Self::Arc {
+                start,
+                end,
+                center,
+                counter_clockwise,
+            } => Self::Arc {
+                start: map(start),
+                end: map(end),
+                center: map(center),
+                counter_clockwise,
+            },
+            Self::Bent { bend, .. } => match bend {},
+        }
+    }
+}
+
+impl<B: Bend> Segment<B> {
     /// Convert an `Edge` into segments, where edges without length result in no segment and
     /// full circles result in two.
     pub(crate) fn from_edge(edge: &Edge) -> Vec<Self> {
@@ -132,52 +178,6 @@ impl Segment {
         }]
     }
 
-    pub(crate) fn to_edge(self) -> Edge {
-        match self {
-            Self::Line { start, end } => Edge::Line(start, end),
-            Self::Arc { start, end, .. } => Edge::Arc(start, self.midpoint(), end),
-            Self::Bent { bend, .. } => match bend {},
-        }
-    }
-
-    pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
-        self.mapped(|point| point + displacement)
-    }
-
-    /// Return this segment rotated counter-clockwise around a point.
-    pub(crate) fn rotated(&self, around: Point<2>, angle: Angle) -> Self {
-        self.mapped(|point| around + (point - around).rotated(angle))
-    }
-
-    /// Return this segment scaled by a factor relative to a fixed point.
-    pub(crate) fn scaled(&self, fixed_point: Point<2>, factor: f64) -> Self {
-        self.mapped(|point| fixed_point + (point - fixed_point) * factor)
-    }
-
-    /// Apply a transformation that preserves angles and orientation to all points.
-    fn mapped(&self, map: impl Fn(Point<2>) -> Point<2>) -> Self {
-        match *self {
-            Self::Line { start, end } => Self::Line {
-                start: map(start),
-                end: map(end),
-            },
-            Self::Arc {
-                start,
-                end,
-                center,
-                counter_clockwise,
-            } => Self::Arc {
-                start: map(start),
-                end: map(end),
-                center: map(center),
-                counter_clockwise,
-            },
-            Self::Bent { bend, .. } => match bend {},
-        }
-    }
-}
-
-impl<B: Bend> Segment<B> {
     pub(crate) fn start(&self) -> Point<2> {
         match self {
             Self::Line { start, .. } | Self::Arc { start, .. } | Self::Bent { start, .. } => *start,

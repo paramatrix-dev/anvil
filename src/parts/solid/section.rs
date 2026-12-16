@@ -1,14 +1,11 @@
 use uom::si::{angle::radian, length::meter};
 
 use crate::{
-    Dir, Length, Plane, Point,
-    core::tolerance::COINCIDENCE,
-    faces::Surface,
-    sketches::{Region, Segment, Side},
+    Dir, Length, Plane, Point, core::tolerance::COINCIDENCE, faces::Surface, sketches::Side,
 };
 
 use super::{
-    Curve, Solid, SolidFace, Span, Unsupported,
+    Curve, Region, Segment, Solid, SolidFace, Span, Unsupported,
     chart::{Chart, Trace},
     measure::perpendicular_directions,
     meet::{across, bend, touches, traces},
@@ -119,8 +116,11 @@ impl Solid {
                 continue;
             };
             let clipped = |trace: Trace| -> Result<Vec<Span>, Unsupported> {
-                let track = face_chart.track_of(trace).ok_or(Unsupported)?;
-                let spans = region.clip(track, side).into_iter().map(|piece| Span {
+                let tracks = face_chart.tracks_of(trace).ok_or(Unsupported)?;
+                let pieces = tracks
+                    .into_iter()
+                    .flat_map(|track| region.clip(track, side));
+                let spans = pieces.map(|piece| Span {
                     start: face_chart.lift(piece.start()),
                     end: face_chart.lift(piece.end()),
                     curve: trace.curve(),

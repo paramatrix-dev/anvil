@@ -2,6 +2,7 @@
 
 mod assemble;
 mod boolean;
+mod bow;
 mod chart;
 mod extrude;
 mod measure;
@@ -19,6 +20,15 @@ use crate::{
     core::tolerance::{COINCIDENCE, NEGLIGIBLE_AREA},
     faces::Surface,
 };
+
+/// An area on the map of a surface.
+pub(crate) type Region = crate::sketches::Region<bow::Bow>;
+
+/// A piece of the boundary of an area on the map of a surface.
+pub(crate) type Segment = crate::sketches::Segment<bow::Bow>;
+
+/// A line, circle or ellipse on the map of a surface.
+pub(crate) type Track = crate::sketches::Track<bow::Bow>;
 
 /// The position of a vertex in the list of vertices of a `Solid`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

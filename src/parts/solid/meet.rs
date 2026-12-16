@@ -340,6 +340,7 @@ fn cylinder_cylinder(
 mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
 
+    use super::super::point_on_ellipse;
     use super::*;
     use crate::{IntoLength, dir, point};
 
@@ -375,6 +376,15 @@ mod tests {
             let points = match *trace {
                 Trace::Line { direction, .. } => vec![start, start + direction * 3.m()],
                 Trace::Circle { center, .. } => vec![start, center + (center - start)],
+                Trace::Ellipse {
+                    center,
+                    major,
+                    minor,
+                    from,
+                    to,
+                } => [0., 0.25, 0.5, 0.75, 1.]
+                    .map(|share| point_on_ellipse(center, major, minor, from + (to - from) * share))
+                    .to_vec(),
             };
             for point in points {
                 assert!(first.distance_to(point).abs() < 1e-12.m());
