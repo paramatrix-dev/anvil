@@ -4,7 +4,6 @@ use std::{
     path::Path,
 };
 
-use opencascade_sys::ffi;
 use tempfile::NamedTempFile;
 
 use crate::{Error, Part};
@@ -23,16 +22,9 @@ impl Part {
         path: impl AsRef<Path>,
         tolerance: f64,
     ) -> Result<(), Error> {
-        match self.occt_deep_copy() {
-            Some(shape) => {
-                let mut writer = ffi::StlAPI_Writer_ctor();
-                let mesh = ffi::BRepMesh_IncrementalMesh_ctor(&shape, tolerance);
-                let success = ffi::write_stl(
-                    writer.pin_mut(),
-                    mesh.Shape(),
-                    path.as_ref().to_string_lossy().to_string(),
-                );
-                if success {
+        match &self.inner {
+            Some(inner) => {
+                if inner.write_stl(path.as_ref(), tolerance) {
                     Ok(())
                 } else {
                     Err(Error::StlWrite(path.as_ref().to_path_buf()))

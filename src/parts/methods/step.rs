@@ -1,36 +1,20 @@
-use std::{path::Path, sync::Mutex};
-
-use opencascade_sys::ffi;
+use std::path::Path;
 
 use crate::{Error, Part};
-
-/// The STEP writer of OpenCascade shares global state, so only one thread may use it at a time.
-static STEP_WRITER_LOCK: Mutex<()> = Mutex::new(());
 
 impl Part {
     /// Write the `Part` to a file in the STEP format.
     pub fn write_step(&self, path: impl AsRef<Path>) -> Result<(), Error> {
         match &self.scale(1000.).inner {
             Some(inner) => {
-                let _guard = STEP_WRITER_LOCK
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let mut writer = ffi::STEPControl_Writer_ctor();
-                let status = ffi::transfer_shape(writer.pin_mut(), inner);
-                if status != ffi::IFSelect_ReturnStatus::IFSelect_RetDone {
-                    return Err(Error::StepWrite(path.as_ref().to_path_buf()));
-                }
-                let status = ffi::write_step(
-                    writer.pin_mut(),
-                    path.as_ref().to_string_lossy().to_string(),
-                );
-                if status != ffi::IFSelect_ReturnStatus::IFSelect_RetDone {
-                    return Err(Error::StepWrite(path.as_ref().to_path_buf()));
+                if inner.write_step(path.as_ref()) {
+                    Ok(())
+                } else {
+                    Err(Error::StepWrite(path.as_ref().to_path_buf()))
                 }
             }
-            None => return Err(Error::EmptyPart),
+            None => Err(Error::EmptyPart),
         }
-        Ok(())
     }
 }
 

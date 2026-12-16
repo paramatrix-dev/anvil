@@ -2,7 +2,7 @@ use opencascade_sys::ffi;
 use uom::lib::marker::PhantomData;
 use uom::si::length::meter;
 
-use crate::{Dir, Error, Face, IntoLength, Length, Part, Point, parts::deep_copy};
+use crate::{Dir, Error, Face, IntoLength, Length, Part, Point, backend::deep_copy};
 
 const DEFAULT_TOLERANCE: Length = Length {
     dimension: PhantomData,

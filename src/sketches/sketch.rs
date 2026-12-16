@@ -305,7 +305,9 @@ impl Sketch {
             true,
         );
 
-        Ok(Part::from_occt(make_solid.pin_mut().Shape()))
+        Ok(Part::from_solid(crate::backend::Solid::from_occt(
+            make_solid.pin_mut().Shape(),
+        )))
     }
 
     /// Try to convert this `Sketch` into a `Face`.

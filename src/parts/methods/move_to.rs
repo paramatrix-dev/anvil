@@ -1,5 +1,3 @@
-use opencascade_sys::ffi;
-
 use crate::{Part, Point};
 
 impl Part {
@@ -16,11 +14,8 @@ impl Part {
     pub fn move_to(&self, loc: Point<3>) -> Self {
         match &self.inner {
             Some(inner) => {
-                let move_vec = (loc - self.center().unwrap()).to_occt_vec();
-                let mut transform = ffi::new_transform();
-                transform.pin_mut().set_translation_vec(&move_vec);
-                let mut operation = ffi::BRepBuilderAPI_Transform_ctor(inner, &transform, false);
-                Self::from_occt(operation.pin_mut().Shape())
+                let center = self.center().expect("part is not empty");
+                Self::from_solid(Some(inner.move_by(loc - center)))
             }
             None => Self { inner: None },
         }

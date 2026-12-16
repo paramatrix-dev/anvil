@@ -1,7 +1,4 @@
-use opencascade_sys::ffi;
-use uom::si::length::meter;
-
-use crate::{Length, Part, core::is_zero};
+use crate::{Length, Part, backend::Solid, core::is_zero};
 
 /// Builder for a cylindrical `Part`.
 ///
@@ -30,13 +27,7 @@ impl Cylinder {
         if is_zero(&[radius, height]) {
             return Part::empty();
         }
-        let axis = ffi::gp_Ax2_ctor(
-            &ffi::new_point(0., 0., -height.get::<meter>() / 2.),
-            &ffi::gp_Dir_ctor(0., 0., 1.),
-        );
-        let mut make =
-            ffi::BRepPrimAPI_MakeCylinder_ctor(&axis, radius.get::<meter>(), height.get::<meter>());
-        Part::from_occt(make.pin_mut().Shape())
+        Part::from_solid(Solid::cylinder(radius, height))
     }
 
     /// Construct a centered cylindrical `Part` from a given diameter.

@@ -1,4 +1,3 @@
-use opencascade_sys::ffi;
 use uom::si::length::meter;
 
 use crate::{Error, Length, Part, Point, core::round, point};
@@ -23,14 +22,11 @@ impl Part {
     pub fn center(&self) -> Result<Point<3>, Error> {
         match &self.inner {
             Some(inner) => {
-                let mut gprops = ffi::GProp_GProps_ctor();
-                ffi::BRepGProp_VolumeProperties(inner, gprops.pin_mut());
-                let centre_of_mass = ffi::GProp_GProps_CentreOfMass(&gprops);
-
+                let center = inner.center();
                 Ok(point!(
-                    Length::new::<meter>(round(centre_of_mass.X(), 9)),
-                    Length::new::<meter>(round(centre_of_mass.Y(), 9)),
-                    Length::new::<meter>(round(centre_of_mass.Z(), 9))
+                    Length::new::<meter>(round(center.x().get::<meter>(), 9)),
+                    Length::new::<meter>(round(center.y().get::<meter>(), 9)),
+                    Length::new::<meter>(round(center.z().get::<meter>(), 9))
                 ))
             }
             None => Err(Error::EmptyPart),

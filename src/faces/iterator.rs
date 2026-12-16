@@ -38,7 +38,8 @@ impl From<&Part> for FaceIterator {
     fn from(value: &Part) -> Self {
         let mut faces = vec![];
         if let Some(inner) = &value.inner {
-            let mut explorer = ffi::TopExp_Explorer_ctor(inner, ffi::TopAbs_ShapeEnum::TopAbs_FACE);
+            let mut explorer =
+                ffi::TopExp_Explorer_ctor(inner.as_occt(), ffi::TopAbs_ShapeEnum::TopAbs_FACE);
             while explorer.More() {
                 faces.push(Face::from_occt(ffi::TopoDS_cast_to_face(
                     explorer.Current(),

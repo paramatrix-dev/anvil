@@ -1,5 +1,3 @@
-use opencascade_sys::ffi;
-
 use crate::Part;
 
 impl Part {
@@ -18,8 +16,7 @@ impl Part {
     pub fn subtract(&self, other: &Self) -> Self {
         match (&self.inner, &other.inner) {
             (Some(self_inner), Some(other_inner)) => {
-                let mut fuse_operation = ffi::BRepAlgoAPI_Cut_ctor(self_inner, other_inner);
-                Self::from_occt(fuse_operation.pin_mut().Shape())
+                Self::from_solid(self_inner.subtract(other_inner))
             }
             (Some(_), None) => self.clone(),
             (None, _) => Part { inner: None },

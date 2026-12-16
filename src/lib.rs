@@ -4,6 +4,7 @@
 #![warn(clippy::todo)]
 #![warn(clippy::unimplemented)]
 
+mod backend;
 mod core;
 mod errors;
 mod faces;

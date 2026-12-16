@@ -1,5 +1,3 @@
-use opencascade_sys::ffi;
-
 use crate::Part;
 
 impl Part {
@@ -17,13 +15,8 @@ impl Part {
     pub fn scale(&self, factor: f64) -> Self {
         match &self.inner {
             Some(inner) => {
-                let mut transform = ffi::new_transform();
-                transform.pin_mut().SetScale(
-                    &self.center().expect("shape is not empty").to_occt_point(),
-                    factor,
-                );
-                let mut operation = ffi::BRepBuilderAPI_Transform_ctor(inner, &transform, false);
-                Self::from_occt(operation.pin_mut().Shape())
+                let center = self.center().expect("part is not empty");
+                Self::from_solid(Some(inner.scale(center, factor)))
             }
             None => Self { inner: None },
         }
