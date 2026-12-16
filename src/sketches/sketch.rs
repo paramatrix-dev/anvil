@@ -478,11 +478,34 @@ impl SketchAction {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
+
+    use approx::assert_relative_eq;
+    use uom::si::volume::cubic_meter;
+
     use crate::{
-        Cuboid, Cylinder, IntoLength, Path, Point, Rectangle, point, sketches::primitives::Circle,
+        Cuboid, Cylinder, IntoLength, Path, Point, Rectangle, Square, dir, point,
+        sketches::primitives::Circle,
     };
 
     use super::*;
+
+    fn area(sketch: &Sketch) -> f64 {
+        sketch.area().get::<square_meter>()
+    }
+
+    fn volume(part: &Part) -> f64 {
+        part.volume().get::<cubic_meter>()
+    }
+
+    /// A 2m x 2m square with a half circle attached on the left and right, centered at the origin.
+    fn stadium() -> Sketch {
+        Path::at(point!(1.m(), 1.m()))
+            .arc_by(-1.m(), 180.deg())
+            .line_by(-2.m(), 0.m())
+            .arc_by(-1.m(), 180.deg())
+            .close()
+    }
 
     #[test]
     fn eq_both_rectangles() {
@@ -585,5 +608,193 @@ mod tests {
             sketch.extrude(Plane::xy(), 2.m()),
             Ok(Cylinder::from_radius(1.m(), 2.m()).move_to(point!(0.m(), 0.m(), 1.m())))
         )
+    }
+    #[test]
+    fn winding_direction_does_not_matter() {
+        let counter_clockwise = Path::at(point!(0, 0))
+            .line_to(point!(1.m(), 0.m()))
+            .line_to(point!(1.m(), 2.m()))
+            .line_to(point!(0.m(), 2.m()))
+            .close();
+        let clockwise = Path::at(point!(0, 0))
+            .line_to(point!(0.m(), 2.m()))
+            .line_to(point!(1.m(), 2.m()))
+            .line_to(point!(1.m(), 0.m()))
+            .close();
+        assert_relative_eq!(area(&counter_clockwise), 2., max_relative = 1e-9);
+        assert_relative_eq!(area(&clockwise), 2., max_relative = 1e-9);
+        assert_eq!(counter_clockwise, clockwise);
+
+        let counter_clockwise_part = counter_clockwise.extrude(Plane::xy(), 1.m()).unwrap();
+        let clockwise_part = clockwise.extrude(Plane::xy(), 1.m()).unwrap();
+        assert_relative_eq!(volume(&counter_clockwise_part), 2., max_relative = 1e-9);
+        assert_relative_eq!(volume(&clockwise_part), 2., max_relative = 1e-9);
+        assert_eq!(counter_clockwise_part, clockwise_part);
+    }
+
+    #[test]
+    fn area_with_arcs() {
+        assert_relative_eq!(area(&stadium()), 4. + PI, max_relative = 1e-9)
+    }
+
+    #[test]
+    fn area_of_profile_with_lines_and_arcs() {
+        // profile of examples/01_hinge.rs
+        let sketch = Path::at(point!(0, 0))
+            .line_by(0.m(), 1.m())
+            .line_by(3.5.m(), 0.m())
+            .arc_by(1.m(), 90.deg())
+            .line_by(0.m(), 1.5.m())
+            .arc_by(-3.5.m(), 180.deg())
+            .line_by(0.m(), -1.5.m())
+            .arc_by(1.m(), 90.deg())
+            .line_by(3.5.m(), 0.m())
+            .line_by(0.m(), -1.m())
+            .close();
+        let base = 16.;
+        let fillets = 2. * (1. - PI / 4.);
+        let web = 7. * 2.5;
+        let half_disc = PI * 3.5 * 3.5 / 2.;
+        assert_relative_eq!(
+            area(&sketch),
+            base + fillets + web + half_disc,
+            max_relative = 1e-9
+        )
+    }
+
+    #[test]
+    fn add_overlapping() {
+        let square = Square::from_size(1.m());
+        let sketch = square.add(&square.move_to(point!(0.5.m(), 0.5.m())));
+        assert_relative_eq!(area(&sketch), 1.75, max_relative = 1e-9)
+    }
+
+    #[test]
+    fn add_disjoint_and_extrude() {
+        let square = Square::from_size(1.m());
+        let sketch = square.add(&square.move_to(point!(3.m(), 0.m())));
+        assert_relative_eq!(area(&sketch), 2., max_relative = 1e-9);
+
+        let part = sketch.extrude(Plane::xy(), 2.m()).unwrap();
+        assert_relative_eq!(volume(&part), 4., max_relative = 1e-9);
+        assert_eq!(part.faces().len(), 12);
+    }
+
+    #[test]
+    fn subtract_makes_hole() {
+        let sketch = Square::from_size(2.m()).subtract(&Circle::from_radius(0.5.m()));
+        assert_relative_eq!(area(&sketch), 4. - PI / 4., max_relative = 1e-9);
+        assert_eq!(
+            sketch.extrude(Plane::xy(), 1.m()),
+            Ok(
+                Cuboid::from_corners(point!(-1.m(), -1.m(), 0.m()), point!(1.m(), 1.m(), 1.m()))
+                    .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
+            )
+        )
+    }
+
+    #[test]
+    fn intersect_circles_is_lens() {
+        let circle = Circle::from_radius(1.m());
+        let lens = circle.intersect(&circle.move_to(point!(1.m(), 0.m())));
+        assert_relative_eq!(
+            area(&lens),
+            2. * PI / 3. - f64::sqrt(3.) / 2.,
+            max_relative = 1e-9
+        )
+    }
+
+    #[test]
+    fn intersect_touching_on_edge() {
+        let sketch1 = Rectangle::from_corners(point!(0, 0), point!(1.m(), 1.m()));
+        let sketch2 = Rectangle::from_corners(point!(1.m(), 0.m()), point!(2.m(), 1.m()));
+        assert!(sketch1.intersect(&sketch2).is_empty())
+    }
+
+    #[test]
+    fn move_to_twice() {
+        assert_eq!(
+            Square::from_size(1.m())
+                .move_to(point!(3.m(), 0.m()))
+                .move_to(point!(0.m(), 2.m())),
+            Square::from_size(1.m()).move_to(point!(0.m(), 2.m()))
+        )
+    }
+
+    #[test]
+    fn extrude_on_yz_plane() {
+        let sketch = Rectangle::from_corners(point!(0, 0), point!(1.m(), 2.m()));
+        assert_eq!(
+            sketch.extrude(Plane::yz(), 3.m()),
+            Ok(Cuboid::from_corners(
+                Point::<3>::origin(),
+                point!(3.m(), 1.m(), 2.m())
+            ))
+        )
+    }
+
+    #[test]
+    fn extrude_negative_thickness() {
+        let sketch = Rectangle::from_corners(point!(0, 0), point!(1.m(), 2.m()));
+        assert_eq!(
+            sketch.extrude(Plane::xy(), -3.m()),
+            Ok(Cuboid::from_corners(
+                Point::<3>::origin(),
+                point!(1.m(), 2.m(), -3.m())
+            ))
+        )
+    }
+
+    #[test]
+    fn extrude_on_offset_plane() {
+        let plane = Plane::new(point!(1.m(), 1.m(), 1.m()), dir!(0, 1, 0), dir!(0, 0, 1)).unwrap();
+        let sketch = Rectangle::from_corners(point!(0, 0), point!(1.m(), 2.m()));
+        assert_eq!(
+            sketch.extrude(plane, 3.m()),
+            Ok(Cuboid::from_corners(
+                point!(1.m(), 1.m(), 1.m()),
+                point!(4.m(), 2.m(), 3.m())
+            ))
+        )
+    }
+
+    #[test]
+    fn extrude_on_tilted_plane() {
+        let plane = Plane::new(Point::<3>::origin(), dir!(1, 0, 0), dir!(0, 1, 1)).unwrap();
+        assert_eq!(
+            Circle::from_radius(1.m()).extrude(plane, 2.m()),
+            Ok(Cylinder::from_radius(1.m(), 2.m())
+                .move_to(point!(0.m(), 0.m(), 1.m()))
+                .rotate_around(Axis::<3>::x(), 45.deg()))
+        )
+    }
+
+    #[test]
+    fn extrude_transformed_sketch_with_arcs() {
+        let part = stadium()
+            .rotate(90.deg())
+            .move_to(point!(5.m(), 0.m()))
+            .extrude(Plane::xy(), 2.m())
+            .unwrap();
+        assert_relative_eq!(volume(&part), 2. * (4. + PI), max_relative = 1e-9);
+        assert_eq!(part.faces().len(), 6);
+        assert_eq!(part.center(), Ok(point!(5.m(), 0.m(), 1.m())));
+    }
+
+    #[test]
+    fn empty_sketch_stays_empty() {
+        let empty = Sketch::empty();
+        let square = Square::from_size(1.m());
+        assert!(empty.is_empty());
+        assert_eq!(empty.center(), Err(Error::EmptySketch));
+        assert_eq!(empty.add(&square), square);
+        assert_eq!(square.add(&empty), square);
+        assert_eq!(square.subtract(&empty), square);
+        assert!(empty.subtract(&square).is_empty());
+        assert!(square.intersect(&empty).is_empty());
+        assert!(empty.move_to(point!(1.m(), 1.m())).is_empty());
+        assert!(empty.rotate(90.deg()).is_empty());
+        assert!(empty.scale(2.).is_empty());
+        assert!(empty.to_face(Plane::xy()).is_err());
     }
 }
