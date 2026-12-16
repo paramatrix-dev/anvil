@@ -580,6 +580,21 @@ impl Chart {
     }
 }
 
+/// Return the direction of the sum of the outward directions over a face in square meters, or
+/// `None` if it is too small to be more than a rounding error, like for a face that runs all
+/// the way around its surface.
+fn significant_direction(leaning: [f64; 3], radius: Length) -> Option<Dir<3>> {
+    let size = leaning
+        .iter()
+        .map(|component| component * component)
+        .sum::<f64>()
+        .sqrt();
+    if size < radius.value * radius.value * 1e-9 {
+        return None;
+    }
+    Dir::<3>::try_from(leaning).ok()
+}
+
 /// Connect every end of a piece on the end of a map to the next start of a piece on it.
 fn bridge(
     pieces: &[Segment],
@@ -642,8 +657,8 @@ impl Solid {
                     .map(|component| component.value);
                 let [a, b, c] = axis.direction.components();
                 let along = x * a + y * b + z * c;
-                let toward =
-                    Dir::<3>::try_from([x - a * along, y - b * along, z - c * along]).ok()?;
+                let across = [x - a * along, y - b * along, z - c * along];
+                let toward = significant_direction(across, radius)?;
                 let toward = if face.flipped {
                     toward.reversed()
                 } else {
@@ -659,7 +674,7 @@ impl Solid {
             }
             Surface::Sphere { center, radius } => {
                 let leaning = self.leaning(face, center).map(|component| component.value);
-                let toward = Dir::<3>::try_from(leaning).ok()?;
+                let toward = significant_direction(leaning, radius)?;
                 let toward = if face.flipped {
                     toward.reversed()
                 } else {

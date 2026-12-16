@@ -1,10 +1,11 @@
 use core::f64::consts::{PI, TAU};
+use std::collections::BTreeMap;
 
 use uom::si::{angle::radian, area::square_meter, f64::Area};
 
 use crate::{Angle, Axis, Dir, Length, Point, core::triangulate::triangulate, faces::Surface};
 
-use super::{Curve, EdgeUse, Solid, SolidFace, measure::perpendicular_directions};
+use super::{Curve, EdgeUse, Solid, SolidFace, chart::Chart};
 
 /// The triangles that approximate a face of a `Solid`.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,17 +36,14 @@ impl Solid {
     pub(crate) fn tessellate(&self, tolerance: Length) -> Vec<FaceMesh> {
         self.faces
             .iter()
-            .map(|face| match face.surface {
-                Surface::Plane { origin, normal } => {
-                    let outward = if face.flipped {
-                        normal.reversed()
-                    } else {
-                        normal
-                    };
-                    self.mesh_plane(face, origin, outward, tolerance)
+            .map(|face| match (self.chart_of(face), face.surface) {
+                (Some(chart), _) => self.mesh_on_chart(face, &chart, tolerance),
+                // closed surfaces without a boundary have no chart
+                (None, Surface::Cylinder { axis, .. }) => self.mesh_cylinder(face, axis, tolerance),
+                (None, Surface::Sphere { center, radius }) => {
+                    mesh_sphere(face, center, radius, tolerance)
                 }
-                Surface::Cylinder { axis, .. } => self.mesh_cylinder(face, axis, tolerance),
-                Surface::Sphere { center, radius } => mesh_sphere(face, center, radius, tolerance),
+                (None, Surface::Plane { .. }) => FaceMesh::empty(),
             })
             .collect()
     }
@@ -74,20 +72,8 @@ impl Solid {
         points
     }
 
-    fn mesh_plane(
-        &self,
-        face: &SolidFace,
-        origin: Point<3>,
-        outward: Dir<3>,
-        tolerance: Length,
-    ) -> FaceMesh {
-        let Some((u, v)) = perpendicular_directions(outward) else {
-            return FaceMesh::empty();
-        };
-        let flatten = |point: &Point<3>| {
-            let offset = *point - origin;
-            Point::<2>::new([offset.along(u), offset.along(v)])
-        };
+    /// Mesh a face by dividing its area on the chart of its surface into triangles.
+    fn mesh_on_chart(&self, face: &SolidFace, chart: &Chart, tolerance: Length) -> FaceMesh {
         let loops: Vec<(Vec<Point<3>>, Vec<Point<2>>)> = face
             .boundaries
             .iter()
@@ -100,7 +86,7 @@ impl Solid {
                         points
                     })
                     .collect();
-                let flat = points.iter().map(flatten).collect();
+                let flat = points.iter().map(|point| chart.flatten(*point)).collect();
                 (points, flat)
             })
             .collect();
@@ -119,17 +105,37 @@ impl Solid {
             let flat_holes: Vec<Vec<Point<2>>> =
                 own_holes.iter().map(|(_, hole)| hole.clone()).collect();
 
+            let mut patch = Patch {
+                points: points
+                    .iter()
+                    .chain(own_holes.iter().flat_map(|(points, _)| points))
+                    .copied()
+                    .collect(),
+                flat: flat
+                    .iter()
+                    .chain(flat_holes.iter().flatten())
+                    .copied()
+                    .collect(),
+                triangles: triangulate(flat, &flat_holes),
+            };
+            if !matches!(chart, Chart::Plane(_)) {
+                patch.follow_surface(chart, tolerance);
+            }
+
             let first_point = mesh.points.len();
-            mesh.points.extend(points);
-            mesh.points
-                .extend(own_holes.iter().flat_map(|(points, _)| points));
+            mesh.points.extend(patch.points);
             mesh.triangles.extend(
-                triangulate(flat, &flat_holes)
+                patch
+                    .triangles
                     .iter()
                     .map(|triangle| triangle.map(|corner| first_point + corner)),
             );
         }
-        mesh.normals = vec![outward; mesh.points.len()];
+        mesh.normals = mesh
+            .points
+            .iter()
+            .map(|point| chart.outward_at(*point).unwrap_or(Axis::<3>::z().direction))
+            .collect();
         mesh
     }
 
@@ -243,6 +249,128 @@ fn mesh_sphere(face: &SolidFace, center: Point<3>, radius: Length, tolerance: Le
     }
 }
 
+/// Triangles between points on a curved surface, which are also known by their coordinates on
+/// a chart of the surface.
+struct Patch {
+    points: Vec<Point<3>>,
+    flat: Vec<Point<2>>,
+    triangles: Vec<[usize; 3]>,
+}
+impl Patch {
+    /// Add points and rearrange triangles until they deviate from the surface by at most
+    /// `tolerance`.
+    ///
+    /// The points on the boundary stay the ones that are shared with the neighboring faces.
+    fn follow_surface(&mut self, chart: &Chart, tolerance: Length) {
+        self.improve();
+        // the number of rounds and triangles is limited in case the chart does not fit the face
+        for _ in 0..24 {
+            let mut any_divided = false;
+            for index in 0..self.triangles.len().min(200_000) {
+                let [a, b, c] = self.triangles[index];
+                let flat_middle = (self.flat[a] + self.flat[b] + self.flat[c]) * (1. / 3.);
+                let on_surface = chart.lift(flat_middle);
+                let on_triangle = (self.points[a] + self.points[b] + self.points[c]) * (1. / 3.);
+                if on_surface.distance_to(on_triangle) <= tolerance {
+                    continue;
+                }
+                let middle = self.points.len();
+                self.points.push(on_surface);
+                self.flat.push(flat_middle);
+                self.triangles[index] = [a, b, middle];
+                self.triangles.push([b, c, middle]);
+                self.triangles.push([c, a, middle]);
+                any_divided = true;
+            }
+            if !any_divided {
+                break;
+            }
+            self.improve();
+        }
+    }
+
+    /// Swap the side between two triangles for the other diagonal of the area they cover,
+    /// wherever this results in triangles that are less narrow.
+    ///
+    /// A side is swapped if the circle through the corners of one of its triangles contains
+    /// the far corner of the other. Circles on a chart are circles on its surface, so this
+    /// improves the triangles on the surface as well.
+    fn improve(&mut self) {
+        for _ in 0..1000 {
+            let mut users: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+            for (index, [a, b, c]) in self.triangles.iter().enumerate() {
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    users
+                        .entry((*from.min(to), *from.max(to)))
+                        .or_default()
+                        .push(index);
+                }
+            }
+
+            let mut is_changed = vec![false; self.triangles.len()];
+            let mut any_changed = false;
+            for ((low, high), triangles) in users {
+                let [first, second] = triangles[..] else {
+                    continue;
+                };
+                if is_changed[first] || is_changed[second] {
+                    continue;
+                }
+                let far_corner = |index: usize| {
+                    self.triangles[index]
+                        .into_iter()
+                        .find(|corner| *corner != low && *corner != high)
+                };
+                let (Some(near), Some(far)) = (far_corner(first), far_corner(second)) else {
+                    continue;
+                };
+                // the side runs from `from` to `to` in the first triangle
+                let position = self.triangles[first].iter().position(|c| *c == low);
+                let follows = position.map(|p| self.triangles[first][(p + 1) % 3] == high);
+                let (from, to) = match follows {
+                    Some(true) => (low, high),
+                    _ => (high, low),
+                };
+                let stays_valid = self.turn(from, far, near) > 0. && self.turn(far, to, near) > 0.;
+                if stays_valid && self.is_in_circle([from, to, near], far) {
+                    self.triangles[first] = [from, far, near];
+                    self.triangles[second] = [far, to, near];
+                    is_changed[first] = true;
+                    is_changed[second] = true;
+                    any_changed = true;
+                }
+            }
+            if !any_changed {
+                break;
+            }
+        }
+    }
+
+    /// Return twice the area of a triangle on the chart relative to the square of its longest
+    /// side, which is positive if its corners run counter-clockwise.
+    fn turn(&self, a: usize, b: usize, c: usize) -> f64 {
+        let (ab, ac) = (self.flat[b] - self.flat[a], self.flat[c] - self.flat[a]);
+        let longest = ab.dot(ab).max(ac.dot(ac));
+        let turn: f64 = (ab.cross(ac) / longest).into();
+        if turn.abs() < 1e-12 { 0. } else { turn }
+    }
+
+    /// Return true if a point lies clearly inside the circle through the corners of a
+    /// counter-clockwise triangle on the chart.
+    fn is_in_circle(&self, triangle: [usize; 3], point: usize) -> bool {
+        let [a, b, c] = triangle.map(|corner| {
+            let offset = self.flat[corner] - self.flat[point];
+            [offset.x().value, offset.y().value]
+        });
+        let square = |p: [f64; 2]| p[0] * p[0] + p[1] * p[1];
+        let determinant = (a[0] * b[1] - b[0] * a[1]) * square(c)
+            + (b[0] * c[1] - c[0] * b[1]) * square(a)
+            + (c[0] * a[1] - a[0] * c[1]) * square(b);
+        let scale = square(a).max(square(b)).max(square(c));
+        determinant > 1e-9 * scale * scale
+    }
+}
+
 /// Return the number of straight lines an arc has to be divided into, so that the lines deviate
 /// from the arc by at most `tolerance`.
 fn step_count(radius: Length, sweep: Angle, tolerance: Length) -> usize {
@@ -285,6 +413,7 @@ mod tests {
 
     use approx::assert_relative_eq;
 
+    use super::super::measure::tests::dome;
     use super::*;
     use crate::{Axis, Edge, IntoAngle, IntoLength, Plane, backend::Area, dir, point};
 
@@ -385,6 +514,21 @@ mod tests {
         assert_normals_match_triangles(&meshes);
         for point in &meshes[0].points {
             assert_relative_eq!(point.distance_to(point!(0, 0, 0)).value, 1.);
+        }
+    }
+
+    #[test]
+    fn half_a_sphere_is_watertight_and_within_tolerance() {
+        let dome = dome(2.).translated(point!(1.m(), 2.m(), 3.m()));
+        let meshes = dome.tessellate(0.001.m());
+        assert!(is_watertight(&meshes));
+        assert_normals_match_triangles(&meshes);
+        let exact = 2. / 3. * PI * 8.;
+        assert_relative_eq!(enclosed_volume(&meshes), exact, max_relative = 2e-3);
+        assert!(enclosed_volume(&meshes) < exact);
+        for point in &meshes[0].points {
+            let distance = point.distance_to(point!(1.m(), 2.m(), 3.m()));
+            assert_relative_eq!(distance.value, 2., max_relative = 1e-12);
         }
     }
 
