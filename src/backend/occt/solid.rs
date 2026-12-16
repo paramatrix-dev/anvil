@@ -13,7 +13,7 @@ static STEP_WRITER_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) struct Solid(UniquePtr<ffi::TopoDS_Shape>);
 impl Solid {
     /// Construct a `Solid` from an OpenCascade shape or return `None` if it encloses no volume.
-    pub(crate) fn from_occt(shape: &ffi::TopoDS_Shape) -> Option<Self> {
+    pub(super) fn from_occt(shape: &ffi::TopoDS_Shape) -> Option<Self> {
         let has_solid =
             ffi::TopExp_Explorer_ctor(shape, ffi::TopAbs_ShapeEnum::TopAbs_SOLID).More();
         if has_solid {

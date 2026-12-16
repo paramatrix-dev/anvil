@@ -5,4 +5,4 @@
 
 mod occt;
 
-pub(crate) use occt::{Solid, deep_copy};
+pub(crate) use occt::{Region, Solid, deep_copy};
