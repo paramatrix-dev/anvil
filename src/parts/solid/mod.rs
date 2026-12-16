@@ -1,5 +1,7 @@
 //! The boundary representation of a `Part`.
 
+mod primitives;
+
 use uom::si::f64::Area;
 
 use crate::{
@@ -242,53 +244,9 @@ fn triple_product(a: Point<3>, b: Point<3>, direction: Dir<3>) -> Area {
 mod tests {
     use approx::assert_abs_diff_eq;
 
+    use super::primitives::polyhedron_parts;
     use super::*;
     use crate::{IntoLength, dir, point};
-
-    /// The vertices, edges and faces of a solid with flat faces and straight edges, where every
-    /// face is given by its normal and its corners counter-clockwise seen from outside.
-    fn polyhedron(
-        vertices: &[Point<3>],
-        faces: &[(Dir<3>, &[usize])],
-    ) -> (Vec<Point<3>>, Vec<SolidEdge>, Vec<SolidFace>) {
-        let mut edges: Vec<SolidEdge> = vec![];
-        let mut solid_faces = vec![];
-        for (normal, corners) in faces {
-            let mut boundary = vec![];
-            for position in 0..corners.len() {
-                let start = VertexId(corners[position]);
-                let end = VertexId(corners[(position + 1) % corners.len()]);
-                let known = edges.iter().position(|e| e.start == end && e.end == start);
-                let edge_use = match known {
-                    Some(index) => EdgeUse {
-                        edge: EdgeId(index),
-                        reversed: true,
-                    },
-                    None => {
-                        edges.push(SolidEdge {
-                            start,
-                            end,
-                            curve: Curve::Line,
-                        });
-                        EdgeUse {
-                            edge: EdgeId(edges.len() - 1),
-                            reversed: false,
-                        }
-                    }
-                };
-                boundary.push(edge_use);
-            }
-            solid_faces.push(SolidFace {
-                surface: Surface::Plane {
-                    origin: vertices[corners[0]],
-                    normal: *normal,
-                },
-                flipped: false,
-                boundaries: vec![boundary],
-            });
-        }
-        (vertices.to_vec(), edges, solid_faces)
-    }
 
     fn cube_parts() -> (Vec<Point<3>>, Vec<SolidEdge>, Vec<SolidFace>) {
         let vertices = [
@@ -301,7 +259,7 @@ mod tests {
             point!(1.m(), 1.m(), 1.m()),
             point!(0.m(), 1.m(), 1.m()),
         ];
-        polyhedron(
+        polyhedron_parts(
             &vertices,
             &[
                 (dir!(0, 0, -1), &[0, 3, 2, 1]),
