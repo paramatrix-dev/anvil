@@ -690,6 +690,42 @@ mod tests {
         assert_volumes_add_up(&sphere(1., 0.), &other, "");
     }
 
+    #[test]
+    fn same_round_solids_with_faces_that_end_in_different_places() {
+        let ball = sphere(1., 0.);
+        let turned_ball = ball.rotated_around(Axis::<3>::x(), 37.deg());
+        assert_relative_eq!(
+            volume(&ball.intersect(&turned_ball)),
+            4. * PI / 3.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&ball.add(&turned_ball)),
+            4. * PI / 3.,
+            max_relative = 1e-12
+        );
+        assert_eq!(ball.subtract(&turned_ball), Ok(None));
+
+        let rod = cylinder(1., -1., 1.);
+        let turned_rod = rod.rotated_around(Axis::<3>::z(), 30.deg());
+        assert_relative_eq!(
+            volume(&rod.intersect(&turned_rod)),
+            2. * PI,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(volume(&rod.add(&turned_rod)), 2. * PI, max_relative = 1e-12);
+        assert_eq!(rod.subtract(&turned_rod), Ok(None));
+    }
+
+    #[test]
+    fn sphere_and_a_block_with_a_corner_inside() {
+        let ball = sphere(1., 0.);
+        let block = cuboid([0.25; 3], [1.25; 3]);
+        assert_volumes_add_up(&ball, &block, "");
+        let shared = volume(&ball.intersect(&block));
+        assert!(shared > 0.05 && shared < 0.5);
+    }
+
     /// Assert that the volumes of the combinations of two solids fit together.
     fn assert_volumes_add_up(first: &Solid, second: &Solid, case: &str) {
         let (both, shared) = (first.add(second), first.intersect(second));
