@@ -1,6 +1,7 @@
 //! The boundary representation of a `Part`.
 
 mod primitives;
+mod transform;
 
 use uom::si::f64::Area;
 
