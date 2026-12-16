@@ -2,7 +2,7 @@ use opencascade_sys::ffi;
 use uom::lib::marker::PhantomData;
 use uom::si::length::meter;
 
-use crate::{Dir, Error, Face, IntoLength, Length, Part, Point};
+use crate::{Dir, Error, Face, IntoLength, Length, Part, Point, parts::deep_copy};
 
 const DEFAULT_TOLERANCE: Length = Length {
     dimension: PhantomData,
@@ -156,10 +156,9 @@ impl TryFrom<Face> for RenderMesh {
 impl TryFrom<(Face, Length)> for RenderMesh {
     type Error = Error;
     fn try_from((face, tolerance): (Face, Length)) -> Result<Self, Self::Error> {
-        let mesh = ffi::BRepMesh_IncrementalMesh_ctor(
-            ffi::cast_face_to_shape(face.0.as_ref().unwrap()),
-            tolerance.get::<meter>(),
-        );
+        // meshing a copy keeps the result independent of earlier meshes of the same face
+        let face_copy = deep_copy(ffi::cast_face_to_shape(face.0.as_ref().unwrap()));
+        let mesh = ffi::BRepMesh_IncrementalMesh_ctor(&face_copy, tolerance.get::<meter>());
         let face = ffi::TopoDS_cast_to_face(mesh.as_ref().unwrap().Shape());
         let mut location = ffi::TopLoc_Location_ctor();
 
@@ -591,5 +590,12 @@ mod tests {
         let mesh = RenderMesh::try_from(face).unwrap();
         assert_mesh_is_consistent(&mesh);
         assert_relative_eq!(mesh.area(), 2., max_relative = 1e-9);
+    }
+    #[test]
+    fn tolerance_does_not_depend_on_earlier_meshes() {
+        let sphere = Sphere::from_radius(1.m());
+        let fine = RenderMesh::try_from((sphere.clone(), 0.1.mm())).unwrap();
+        let coarse = RenderMesh::try_from((sphere, 0.1.m())).unwrap();
+        assert!(fine.indices().len() > coarse.indices().len());
     }
 }
