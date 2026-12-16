@@ -1,0 +1,451 @@
+//! Boolean operations on `Region`s.
+//!
+//! All three operations follow the same steps: the boundaries of both regions are split wherever
+//! they meet, every piece is classified by where it lies relative to the other region, the pieces
+//! that bound the result are selected and finally chained into new loops.
+
+use super::{Loop, Region, Segment, Vec2, segment::EPSILON};
+
+/// Where a piece of the boundary of one region lies relative to another region.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Location {
+    Inside,
+    Outside,
+    /// On the boundary of the other region, which runs in the same direction.
+    OnBoundarySameDirection,
+    /// On the boundary of the other region, which runs in the opposite direction.
+    OnBoundaryOppositeDirection,
+}
+
+impl Region {
+    /// Return the union of this `Region` and another.
+    pub(crate) fn add(&self, other: &Self) -> Option<Self> {
+        combine(
+            self,
+            other,
+            |location| {
+                matches!(
+                    location,
+                    Location::Outside | Location::OnBoundarySameDirection
+                )
+            },
+            |location| location == Location::Outside,
+            false,
+        )
+    }
+
+    /// Return the area this `Region` shares with another.
+    pub(crate) fn intersect(&self, other: &Self) -> Option<Self> {
+        combine(
+            self,
+            other,
+            |location| {
+                matches!(
+                    location,
+                    Location::Inside | Location::OnBoundarySameDirection
+                )
+            },
+            |location| location == Location::Inside,
+            false,
+        )
+    }
+
+    /// Return this `Region` without the area it shares with another.
+    pub(crate) fn subtract(&self, other: &Self) -> Option<Self> {
+        combine(
+            self,
+            other,
+            |location| {
+                matches!(
+                    location,
+                    Location::Outside | Location::OnBoundaryOppositeDirection
+                )
+            },
+            |location| location == Location::Inside,
+            true,
+        )
+    }
+}
+
+/// Construct a `Region` from the pieces of the boundaries of two regions selected by their
+/// location relative to the other region.
+///
+/// Pieces of the second region that lie on the boundary of the first are never selected, because
+/// the first region already contributes them.
+fn combine(
+    region1: &Region,
+    region2: &Region,
+    keep_from_region1: impl Fn(Location) -> bool,
+    keep_from_region2: impl Fn(Location) -> bool,
+    reverse_region2: bool,
+) -> Option<Region> {
+    let pieces1 = split_at_other(region1, region2);
+    let pieces2 = split_at_other(region2, region1);
+
+    let mut selected: Vec<Segment> = pieces1
+        .into_iter()
+        .filter(|piece| keep_from_region1(locate(piece, region2)))
+        .collect();
+    selected.extend(
+        pieces2
+            .into_iter()
+            .filter(|piece| keep_from_region2(locate(piece, region1)))
+            .map(|piece| {
+                if reverse_region2 {
+                    piece.reversed()
+                } else {
+                    piece
+                }
+            }),
+    );
+
+    let loops: Vec<Loop> = chain(selected)
+        .into_iter()
+        .filter(|l| l.signed_area().abs() > EPSILON * EPSILON)
+        .map(|l| l.simplified())
+        .collect();
+    if loops.is_empty() {
+        None
+    } else {
+        Some(Region(loops))
+    }
+}
+
+/// Return the segments of a region split at every point where they meet the boundary of another.
+fn split_at_other(region: &Region, other: &Region) -> Vec<Segment> {
+    region
+        .segments()
+        .flat_map(|segment| {
+            let mut points = vec![];
+            for other_segment in other.segments() {
+                let mut candidates = segment.intersection_candidates(other_segment);
+                // overlapping segments meet at their ends instead of at intersections
+                candidates.extend([other_segment.start(), other_segment.end()]);
+                points.extend(
+                    candidates
+                        .into_iter()
+                        .filter(|p| segment.contains(*p) && other_segment.contains(*p)),
+                );
+            }
+            segment.split_at(&points)
+        })
+        .collect()
+}
+
+/// Return where a piece of a boundary lies relative to a region whose boundary it does not cross.
+fn locate(piece: &Segment, region: &Region) -> Location {
+    let midpoint = piece.midpoint();
+    let direction = piece.tangent_at(0.5);
+    for segment in region.segments() {
+        if let Some(t) = segment.parameter_of(midpoint) {
+            return if direction.dot(segment.tangent_at(t)) > 0. {
+                Location::OnBoundarySameDirection
+            } else {
+                Location::OnBoundaryOppositeDirection
+            };
+        }
+    }
+    if region.contains(midpoint) {
+        Location::Inside
+    } else {
+        Location::Outside
+    }
+}
+
+/// Connect directed segments into closed loops.
+///
+/// Where more than one segment continues from a point, the one turning furthest to the left is
+/// followed, which keeps areas that only touch in a point separate.
+fn chain(segments: Vec<Segment>) -> Vec<Loop> {
+    let mut unused = segments;
+    let mut loops = vec![];
+
+    while let Some(first) = unused.pop() {
+        let mut current_loop = vec![first];
+        loop {
+            let last = *current_loop.last().expect("loop has at least one segment");
+            if last.end().distance(first.start()) < 10. * EPSILON {
+                loops.push(close(current_loop));
+                break;
+            }
+            let incoming = last.tangent_at(1.);
+            let next = unused
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| candidate.start().distance(last.end()) < 10. * EPSILON)
+                .map(|(index, candidate)| (index, left_turn(incoming, candidate.tangent_at(0.))))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            match next {
+                Some((index, _)) => current_loop.push(unused.swap_remove(index)),
+                // the chain can not be closed, which only happens for degenerate input
+                None => break,
+            }
+        }
+    }
+    loops
+}
+
+/// Return the angle in radians by which the direction changes to the left.
+fn left_turn(incoming: Vec2, outgoing: Vec2) -> f64 {
+    incoming.cross(outgoing).atan2(incoming.dot(outgoing))
+}
+
+/// Remove the gaps between consecutive segments that result from limited precision.
+fn close(segments: Vec<Segment>) -> Loop {
+    let count = segments.len();
+    Loop(
+        (0..count)
+            .map(|index| segments[index].with_start(segments[(index + count - 1) % count].end()))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f64::consts::PI;
+
+    use approx::assert_relative_eq;
+
+    use super::super::tests::{circle, rectangle};
+    use super::*;
+
+    fn segment_count(region: &Region) -> usize {
+        region.segments().count()
+    }
+
+    #[test]
+    fn add_overlapping_rectangles() {
+        let union = rectangle(0., 0., 2., 2.)
+            .add(&rectangle(1., 1., 3., 3.))
+            .unwrap();
+        assert_relative_eq!(union.area(), 7.);
+        assert_eq!(union.0.len(), 1);
+        assert_eq!(segment_count(&union), 8);
+    }
+
+    #[test]
+    fn add_rectangles_sharing_an_edge() {
+        let union = rectangle(0., 0., 1., 2.)
+            .add(&rectangle(1., 0., 2., 2.))
+            .unwrap();
+        assert_relative_eq!(union.area(), 4.);
+        assert_eq!(union.0.len(), 1);
+        assert_eq!(segment_count(&union), 4);
+    }
+
+    #[test]
+    fn add_rectangles_sharing_part_of_an_edge() {
+        let union = rectangle(0., 0., 1., 2.)
+            .add(&rectangle(1., 1., 2., 3.))
+            .unwrap();
+        assert_relative_eq!(union.area(), 4.);
+        assert_eq!(union.0.len(), 1);
+        assert_eq!(segment_count(&union), 8);
+    }
+
+    #[test]
+    fn add_disjoint_rectangles() {
+        let union = rectangle(0., 0., 1., 1.)
+            .add(&rectangle(3., 0., 4., 1.))
+            .unwrap();
+        assert_relative_eq!(union.area(), 2.);
+        assert_eq!(union.areas().len(), 2);
+    }
+
+    #[test]
+    fn add_rectangles_touching_in_a_corner() {
+        let union = rectangle(0., 0., 1., 1.)
+            .add(&rectangle(1., 1., 2., 2.))
+            .unwrap();
+        assert_relative_eq!(union.area(), 2.);
+        assert_eq!(union.areas().len(), 2);
+    }
+
+    #[test]
+    fn add_identical_regions() {
+        let union = circle(0., 0., 1.).add(&circle(0., 0., 1.)).unwrap();
+        assert_relative_eq!(union.area(), PI, max_relative = 1e-12);
+        assert_eq!(union.0.len(), 1);
+    }
+
+    #[test]
+    fn add_contained_region() {
+        let union = rectangle(-2., -2., 2., 2.)
+            .add(&circle(0., 0., 1.))
+            .unwrap();
+        assert_relative_eq!(union.area(), 16.);
+        assert_eq!(union.0.len(), 1);
+    }
+
+    #[test]
+    fn add_closes_hole() {
+        let ring = circle(0., 0., 2.).subtract(&circle(0., 0., 1.)).unwrap();
+        let union = ring.add(&circle(0., 0., 1.5)).unwrap();
+        assert_relative_eq!(union.area(), 4. * PI, max_relative = 1e-12);
+        assert_eq!(union.0.len(), 1);
+    }
+
+    #[test]
+    fn add_rectangle_and_circles_to_stadium() {
+        let stadium = rectangle(-1., -1., 1., 1.)
+            .add(&circle(1., 0., 1.))
+            .unwrap()
+            .add(&circle(-1., 0., 1.))
+            .unwrap();
+        assert_relative_eq!(stadium.area(), 4. + PI, max_relative = 1e-12);
+        assert_eq!(stadium.0.len(), 1);
+        assert_eq!(segment_count(&stadium), 4);
+    }
+
+    #[test]
+    fn intersect_overlapping_rectangles() {
+        let intersection = rectangle(0., 0., 2., 2.)
+            .intersect(&rectangle(1., 1., 3., 3.))
+            .unwrap();
+        assert_relative_eq!(intersection.area(), 1.);
+        assert_relative_eq!(intersection.center().x, 1.5);
+        assert_relative_eq!(intersection.center().y, 1.5);
+    }
+
+    #[test]
+    fn intersect_identical_regions() {
+        let intersection = circle(1., 2., 1.).intersect(&circle(1., 2., 1.)).unwrap();
+        assert_relative_eq!(intersection.area(), PI, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn intersect_contained_region() {
+        let intersection = rectangle(-2., -2., 2., 2.)
+            .intersect(&circle(0., 0., 1.))
+            .unwrap();
+        assert_relative_eq!(intersection.area(), PI, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn intersect_circles_to_lens() {
+        let lens = circle(0., 0., 1.).intersect(&circle(1., 0., 1.)).unwrap();
+        assert_relative_eq!(
+            lens.area(),
+            2. * PI / 3. - f64::sqrt(3.) / 2.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(lens.center().x, 0.5, max_relative = 1e-12);
+        assert_eq!(segment_count(&lens), 2);
+    }
+
+    #[test]
+    fn intersect_without_overlap() {
+        assert_eq!(
+            rectangle(0., 0., 1., 1.).intersect(&rectangle(3., 0., 4., 1.)),
+            None
+        );
+        assert_eq!(
+            rectangle(0., 0., 1., 1.).intersect(&rectangle(1., 0., 2., 1.)),
+            None
+        );
+        assert_eq!(
+            rectangle(0., 0., 1., 1.).intersect(&rectangle(1., 1., 2., 2.)),
+            None
+        );
+        assert_eq!(circle(0., 0., 1.).intersect(&circle(2., 0., 1.)), None);
+    }
+
+    #[test]
+    fn intersect_rectangle_with_tangent_circle() {
+        let intersection = rectangle(-1., -1., 1., 1.)
+            .intersect(&circle(0., 0., 1.))
+            .unwrap();
+        assert_relative_eq!(intersection.area(), PI, max_relative = 1e-9);
+    }
+
+    #[test]
+    fn subtract_overlapping_rectangles() {
+        let difference = rectangle(0., 0., 2., 2.)
+            .subtract(&rectangle(1., 1., 3., 3.))
+            .unwrap();
+        assert_relative_eq!(difference.area(), 3.);
+        assert_eq!(segment_count(&difference), 6);
+    }
+
+    #[test]
+    fn subtract_makes_hole() {
+        let difference = rectangle(-1., -1., 1., 1.)
+            .subtract(&circle(0., 0., 0.5))
+            .unwrap();
+        assert_relative_eq!(difference.area(), 4. - PI / 4., max_relative = 1e-12);
+        let areas = difference.areas();
+        assert_eq!(areas.len(), 1);
+        assert_eq!(areas[0].1.len(), 1);
+    }
+
+    #[test]
+    fn subtract_half_sharing_edges() {
+        let difference = rectangle(0., 0., 2., 2.)
+            .subtract(&rectangle(1., 0., 2., 2.))
+            .unwrap();
+        assert_relative_eq!(difference.area(), 2.);
+        assert_relative_eq!(difference.center().x, 0.5);
+        assert_eq!(segment_count(&difference), 4);
+    }
+
+    #[test]
+    fn subtract_splits_into_two_areas() {
+        let difference = rectangle(0., 0., 3., 1.)
+            .subtract(&rectangle(1., -1., 2., 2.))
+            .unwrap();
+        assert_relative_eq!(difference.area(), 2.);
+        assert_eq!(difference.areas().len(), 2);
+    }
+
+    #[test]
+    fn subtract_everything() {
+        assert_eq!(
+            rectangle(0., 0., 1., 1.).subtract(&rectangle(0., 0., 1., 1.)),
+            None
+        );
+        assert_eq!(
+            circle(0., 0., 1.).subtract(&rectangle(-2., -2., 2., 2.)),
+            None
+        );
+    }
+
+    #[test]
+    fn subtract_without_overlap() {
+        let square = rectangle(0., 0., 1., 1.);
+        for other in [rectangle(3., 0., 4., 1.), rectangle(1., 0., 2., 1.)] {
+            let difference = square.subtract(&other).unwrap();
+            assert_relative_eq!(difference.area(), 1.);
+            assert_relative_eq!(difference.center().x, 0.5);
+            assert_eq!(segment_count(&difference), 4);
+        }
+    }
+
+    #[test]
+    fn subtract_island_inside_hole_is_kept() {
+        let ring = circle(0., 0., 3.).subtract(&circle(0., 0., 2.)).unwrap();
+        let with_island = ring.add(&circle(0., 0., 1.)).unwrap();
+        let difference = with_island
+            .subtract(&rectangle(-0.5, -0.5, 0.5, 0.5))
+            .unwrap();
+        assert_relative_eq!(
+            difference.area(),
+            9. * PI - 4. * PI + PI - 1.,
+            max_relative = 1e-12
+        );
+        let areas = difference.areas();
+        assert_eq!(areas.len(), 2);
+        assert_eq!(areas.iter().map(|(_, holes)| holes.len()).sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn millimeter_scale() {
+        let lens = circle(0., 0., 0.001)
+            .intersect(&circle(0.001, 0., 0.001))
+            .unwrap();
+        assert_relative_eq!(
+            lens.area(),
+            (2. * PI / 3. - f64::sqrt(3.) / 2.) * 1e-6,
+            max_relative = 1e-9
+        );
+    }
+}
