@@ -212,15 +212,6 @@ impl Solid {
 /// The cone between the face and the origin differs from it by the volume between the boundary
 /// of the face, the center and the origin, so integrals along the boundary are sufficient.
 fn share_of_sphere(solid: &Solid, face: &SolidFace, center: Point<3>, radius: Length) -> Share {
-    if face.boundaries.is_empty() {
-        let volume = radius * radius * radius * (4. / 3. * PI);
-        return if face.flipped {
-            Share::of(-volume, center)
-        } else {
-            Share::of(volume, center)
-        };
-    }
-
     // locations on the boundary relative to the center, each with the step along the boundary
     // it stands for
     let rule = gauss_legendre(8);

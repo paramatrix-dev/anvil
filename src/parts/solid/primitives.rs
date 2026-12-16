@@ -1,6 +1,6 @@
 use uom::si::length::meter;
 
-use crate::{Axis, Dir, Length, Point, dir, faces::Surface, point};
+use crate::{Dir, Edge, Length, Plane, Point, backend::Area, dir, faces::Surface, point};
 
 use super::{Curve, EdgeId, EdgeUse, Solid, SolidEdge, SolidFace, VertexId};
 
@@ -42,70 +42,58 @@ impl Solid {
         if radius <= zero || height <= zero {
             return None;
         }
-        let up = dir!(0, 0, 1);
-        let bottom = point!(zero, zero, height * -0.5);
-        let top = point!(zero, zero, height * 0.5);
-        let circle = |center, vertex| SolidEdge {
-            start: VertexId(vertex),
-            end: VertexId(vertex),
-            curve: Curve::Circle { center, normal: up },
-        };
-        let boundary = |edge, reversed| {
-            vec![EdgeUse {
-                edge: EdgeId(edge),
-                reversed,
-            }]
-        };
-        Self::new(
-            vec![
-                point!(radius, zero, height * -0.5),
-                point!(radius, zero, height * 0.5),
+        let (right, left) = (point!(radius, zero), point!(-radius, zero));
+        let disc = Area {
+            boundary: vec![
+                Edge::Arc(right, point!(zero, radius), left),
+                Edge::Arc(left, point!(zero, -radius), right),
             ],
-            vec![circle(bottom, 0), circle(top, 1)],
-            vec![
-                SolidFace {
-                    surface: Surface::Plane {
-                        origin: bottom,
-                        normal: up.reversed(),
-                    },
-                    flipped: false,
-                    boundaries: vec![boundary(0, true)],
-                },
-                SolidFace {
-                    surface: Surface::Plane {
-                        origin: top,
-                        normal: up,
-                    },
-                    flipped: false,
-                    boundaries: vec![boundary(1, false)],
-                },
-                SolidFace {
-                    surface: Surface::Cylinder {
-                        axis: Axis::<3>::new(Point::<3>::origin(), up),
-                        radius,
-                    },
-                    flipped: false,
-                    boundaries: vec![boundary(0, false), boundary(1, true)],
-                },
-            ],
-        )
-        .ok()
+            holes: vec![],
+        };
+        let bottom = Plane::new(
+            point!(zero, zero, height * -0.5),
+            dir!(1, 0, 0),
+            dir!(0, 1, 0),
+        );
+        Self::extrusion(&[disc], bottom.ok()?, height)
     }
 
     /// Construct a sphere that is centered at the origin.
+    ///
+    /// It consists of the halves above and below the xy-plane.
     pub(crate) fn sphere(radius: Length) -> Option<Self> {
-        if radius <= Length::new::<meter>(0.) {
+        let zero = Length::new::<meter>(0.);
+        if radius <= zero {
             return None;
         }
-        let face = SolidFace {
-            surface: Surface::Sphere {
-                center: Point::<3>::origin(),
-                radius,
+        let center = Point::<3>::origin();
+        let half_equator = |start, end| SolidEdge {
+            start: VertexId(start),
+            end: VertexId(end),
+            curve: Curve::Circle {
+                center,
+                normal: dir!(0, 0, 1),
             },
-            flipped: false,
-            boundaries: vec![],
         };
-        Self::new(vec![], vec![], vec![face]).ok()
+        let half = |boundary: [(usize, bool); 2]| SolidFace {
+            surface: Surface::Sphere { center, radius },
+            flipped: false,
+            boundaries: vec![
+                boundary
+                    .into_iter()
+                    .map(|(edge, reversed)| EdgeUse {
+                        edge: EdgeId(edge),
+                        reversed,
+                    })
+                    .collect(),
+            ],
+        };
+        Self::new(
+            vec![point!(radius, zero, zero), point!(-radius, zero, zero)],
+            vec![half_equator(0, 1), half_equator(1, 0)],
+            vec![half([(0, false), (1, false)]), half([(1, true), (0, true)])],
+        )
+        .ok()
     }
 }
 
@@ -188,9 +176,9 @@ mod tests {
     }
 
     #[test]
-    fn cylinder_has_two_planes_and_a_cylindrical_surface() {
+    fn cylinder_has_two_planes_and_two_halves_of_a_cylindrical_surface() {
         let cylinder = Solid::cylinder(2.m(), 4.m()).unwrap();
-        assert_eq!(cylinder.faces().len(), 3);
+        assert_eq!(cylinder.faces().len(), 4);
         let planes = cylinder
             .faces()
             .iter()
@@ -198,6 +186,7 @@ mod tests {
         assert_eq!(planes.count(), 2);
         for face in cylinder.faces() {
             assert!(face.surface.distance_to(point!(0, 0, 0)) < 0.m());
+            assert!(cylinder.face_region(face).is_some());
         }
     }
 
@@ -216,19 +205,20 @@ mod tests {
     }
 
     #[test]
-    fn sphere_is_a_single_face_around_the_origin() {
+    fn sphere_consists_of_two_halves_around_the_origin() {
         let sphere = Solid::sphere(2.m()).unwrap();
-        assert_eq!(
-            sphere.faces(),
-            &[SolidFace {
-                surface: Surface::Sphere {
+        assert_eq!(sphere.faces().len(), 2);
+        for face in sphere.faces() {
+            assert_eq!(
+                face.surface,
+                Surface::Sphere {
                     center: point!(0, 0, 0),
                     radius: 2.m()
-                },
-                flipped: false,
-                boundaries: vec![]
-            }]
-        );
+                }
+            );
+            assert!(!face.flipped);
+            assert!(sphere.face_region(face).is_some());
+        }
     }
 
     #[test]

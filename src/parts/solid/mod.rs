@@ -114,7 +114,8 @@ pub(crate) struct EdgeUse {
 /// A piece of a surface that is part of the boundary of a `Solid`.
 ///
 /// Seen from outside the solid, the boundaries run counter-clockwise around the piece and
-/// clockwise around the holes in it. Closed surfaces like a sphere need no boundary.
+/// clockwise around the holes in it. A piece of a cylinder or sphere reaches at most a quarter
+/// turn from its middle in every direction, so a whole sphere consists of two faces.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SolidFace {
     pub(crate) surface: Surface,
@@ -134,7 +135,7 @@ pub(crate) enum Defect {
     UnknownEdge(FaceId),
     /// An edge has no length or its vertices do not fit its curve.
     DegenerateEdge(EdgeId),
-    /// A boundary of a face is empty or does not end where it starts.
+    /// A face has no boundary or one that is empty or does not end where it starts.
     OpenBoundary(FaceId),
     /// An edge of a face does not lie on its surface.
     EdgeOffSurface(FaceId, EdgeId),
@@ -257,6 +258,9 @@ impl Solid {
         let mut reversed_uses = vec![0; self.edges.len()];
         for (index, face) in self.faces.iter().enumerate() {
             let id = FaceId(index);
+            if face.boundaries.is_empty() {
+                return Err(Defect::OpenBoundary(id));
+            }
             for boundary in &face.boundaries {
                 if boundary.iter().any(|u| u.edge.0 >= self.edges.len()) {
                     return Err(Defect::UnknownEdge(id));
@@ -397,12 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn cylinder_is_valid_with_three_faces() {
-        assert_eq!(cylinder().unwrap().faces().len(), 3);
-    }
-
-    #[test]
-    fn sphere_is_valid_without_edges() {
+    fn face_without_boundary_is_open() {
         let sphere = Solid::new(
             vec![],
             vec![],
@@ -415,7 +414,7 @@ mod tests {
                 boundaries: vec![],
             }],
         );
-        assert!(sphere.is_ok());
+        assert_eq!(sphere, Err(Defect::OpenBoundary(FaceId(0))));
     }
 
     #[test]
@@ -524,7 +523,8 @@ mod tests {
 
     #[test]
     fn point_on_full_circle_edge() {
-        let cylinder = cylinder().unwrap();
+        let mut cylinder = cylinder().unwrap();
+        cylinder.edges[0].end = cylinder.edges[0].start;
         assert_abs_diff_eq!(
             cylinder.point_on_edge(EdgeId(0), 0.25),
             point!(0.m(), 1.m(), -1.m())
@@ -539,7 +539,7 @@ mod tests {
     fn point_on_arc_edge_runs_counter_clockwise_around_the_normal() {
         let mut cylinder = cylinder().unwrap();
         cylinder.vertices.push(point!(0.m(), -1.m(), -1.m()));
-        cylinder.edges[0].end = VertexId(2);
+        cylinder.edges[0].end = VertexId(cylinder.vertices.len() - 1);
         // three quarters of a turn from +x to -y
         assert_abs_diff_eq!(
             cylinder.point_on_edge(EdgeId(0), 1. / 3.),

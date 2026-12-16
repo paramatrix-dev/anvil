@@ -1,9 +1,8 @@
-use core::f64::consts::{PI, TAU};
 use std::collections::BTreeMap;
 
 use uom::si::{angle::radian, area::square_meter, f64::Area};
 
-use crate::{Angle, Axis, Dir, Length, Point, core::triangulate::triangulate, faces::Surface};
+use crate::{Angle, Axis, Dir, Length, Point, core::triangulate::triangulate};
 
 use super::{Curve, EdgeUse, Solid, SolidFace, chart::Chart};
 
@@ -36,14 +35,9 @@ impl Solid {
     pub(crate) fn tessellate(&self, tolerance: Length) -> Vec<FaceMesh> {
         self.faces
             .iter()
-            .map(|face| match (self.chart_of(face), face.surface) {
-                (Some(chart), _) => self.mesh_on_chart(face, &chart, tolerance),
-                // closed surfaces without a boundary have no chart
-                (None, Surface::Cylinder { axis, .. }) => self.mesh_cylinder(face, axis, tolerance),
-                (None, Surface::Sphere { center, radius }) => {
-                    mesh_sphere(face, center, radius, tolerance)
-                }
-                (None, Surface::Plane { .. }) => FaceMesh::empty(),
+            .map(|face| match self.chart_of(face) {
+                Some(chart) => self.mesh_on_chart(face, &chart, tolerance),
+                None => FaceMesh::empty(),
             })
             .collect()
     }
@@ -118,8 +112,11 @@ impl Solid {
                     .collect(),
                 triangles: triangulate(flat, &flat_holes),
             };
-            if !matches!(chart, Chart::Plane(_)) {
-                patch.follow_surface(chart, tolerance);
+            match *chart {
+                Chart::Plane(_) => {}
+                Chart::Cylinder { radius, .. } | Chart::Sphere { radius, .. } => {
+                    patch.follow_surface(chart, tolerance.min(radius * COARSEST));
+                }
             }
 
             let first_point = mesh.points.len();
@@ -138,116 +135,12 @@ impl Solid {
             .collect();
         mesh
     }
-
-    /// Mesh a face on a cylinder that lies between two arcs around its axis.
-    fn mesh_cylinder(&self, face: &SolidFace, axis: Axis<3>, tolerance: Length) -> FaceMesh {
-        let arcs: Vec<EdgeUse> = face
-            .boundaries
-            .iter()
-            .flatten()
-            .filter(|edge_use| matches!(self.edges[edge_use.edge.0].curve, Curve::Circle { .. }))
-            .copied()
-            .collect();
-        let [first, second] = arcs[..] else {
-            // other pieces of cylinders can not be built yet
-            return FaceMesh::empty();
-        };
-        let near = self.edge_points(first, tolerance);
-        // the boundary runs back along the second arc, so its points are in the opposite order
-        let mut far = self.edge_points(second, tolerance);
-        far.reverse();
-        if near.len() != far.len() {
-            return FaceMesh::empty();
-        }
-
-        let count = near.len();
-        let triangles = (0..count - 1)
-            .flat_map(|i| [[i, i + 1, count + i + 1], [i, count + i + 1, count + i]])
-            .collect();
-        let points: Vec<Point<3>> = near.into_iter().chain(far).collect();
-        let normals = points
-            .iter()
-            .map(|point| {
-                let offset = *point - axis.origin;
-                let radial = offset - axis.direction * offset.along(axis.direction);
-                let outward = radial
-                    .direction_from(Point::<3>::origin())
-                    .unwrap_or(axis.direction);
-                if face.flipped {
-                    outward.reversed()
-                } else {
-                    outward
-                }
-            })
-            .collect();
-        FaceMesh {
-            points,
-            normals,
-            triangles,
-        }
-    }
 }
 
-/// Mesh a whole sphere along its circles of latitude and longitude.
-fn mesh_sphere(face: &SolidFace, center: Point<3>, radius: Length, tolerance: Length) -> FaceMesh {
-    if !face.boundaries.is_empty() {
-        // pieces of spheres can not be built yet
-        return FaceMesh::empty();
-    }
-    let around = step_count(radius, Angle::FULL_TURN, tolerance);
-    let down = step_count(radius, Angle::HALF_TURN, tolerance).max(2);
-    let direction = |ring: usize, position: usize| {
-        let from_pole = PI * ring as f64 / down as f64;
-        let around_pole = TAU * position as f64 / around as f64;
-        let components = [
-            from_pole.sin() * around_pole.cos(),
-            from_pole.sin() * around_pole.sin(),
-            from_pole.cos(),
-        ];
-        Dir::<3>::try_from(components).unwrap_or(Axis::<3>::z().direction)
-    };
-
-    // the poles are single points and every ring in between has one point per step around
-    let mut directions = vec![direction(0, 0)];
-    for ring in 1..down {
-        directions.extend((0..around).map(|position| direction(ring, position)));
-    }
-    directions.push(direction(down, 0));
-    let on_ring = |ring: usize, position: usize| 1 + (ring - 1) * around + position % around;
-    let south_pole = directions.len() - 1;
-
-    let mut triangles = vec![];
-    for position in 0..around {
-        triangles.push([0, on_ring(1, position), on_ring(1, position + 1)]);
-        for ring in 1..down - 1 {
-            let (upper, next_upper) = (on_ring(ring, position), on_ring(ring, position + 1));
-            let (lower, next_lower) =
-                (on_ring(ring + 1, position), on_ring(ring + 1, position + 1));
-            triangles.push([upper, lower, next_lower]);
-            triangles.push([upper, next_lower, next_upper]);
-        }
-        triangles.push([
-            south_pole,
-            on_ring(down - 1, position + 1),
-            on_ring(down - 1, position),
-        ]);
-    }
-    if face.flipped {
-        // seen from inside a void, the triangles run the other way around
-        for triangle in &mut triangles {
-            triangle.swap(1, 2);
-        }
-    }
-
-    FaceMesh {
-        points: directions.iter().map(|d| center + *d * radius).collect(),
-        normals: directions
-            .iter()
-            .map(|d| if face.flipped { d.reversed() } else { *d })
-            .collect(),
-        triangles,
-    }
-}
+/// The largest deviation of triangles from a curved surface relative to its radius.
+///
+/// Coarser triangles would no longer enclose a volume, like two lines for a full circle.
+const COARSEST: f64 = 0.25;
 
 /// Triangles between points on a curved surface, which are also known by their coordinates on
 /// a chart of the surface.
@@ -375,14 +268,9 @@ impl Patch {
 /// from the arc by at most `tolerance`.
 fn step_count(radius: Length, sweep: Angle, tolerance: Length) -> usize {
     let relative_tolerance: f64 = (tolerance / radius).into();
-    let largest_step = 2. * (1. - relative_tolerance.clamp(1e-8, 1.)).acos();
+    let largest_step = 2. * (1. - relative_tolerance.clamp(1e-8, COARSEST)).acos();
     let steps = (sweep.abs().get::<radian>() / largest_step).ceil() as usize;
-    if sweep.abs() >= Angle::FULL_TURN {
-        // fewer lines would not enclose an area
-        steps.max(3)
-    } else {
-        steps.max(1)
-    }
+    steps.max(1)
 }
 
 fn signed_area(polygon: &[Point<2>]) -> Area {
@@ -495,7 +383,7 @@ mod tests {
     fn cylinder_is_watertight_and_within_tolerance() {
         let cylinder = Solid::cylinder(1.m(), 2.m()).unwrap();
         let meshes = cylinder.tessellate(1.mm());
-        assert_eq!(meshes.len(), 3);
+        assert_eq!(meshes.len(), 4);
         assert!(is_watertight(&meshes));
         let volume = enclosed_volume(&meshes);
         assert!(volume < 2. * PI);
@@ -513,7 +401,11 @@ mod tests {
         assert_relative_eq!(volume, 4. / 3. * PI, max_relative = 4e-3);
         assert_normals_match_triangles(&meshes);
         for point in &meshes[0].points {
-            assert_relative_eq!(point.distance_to(point!(0, 0, 0)).value, 1.);
+            assert_relative_eq!(
+                point.distance_to(point!(0, 0, 0)).value,
+                1.,
+                max_relative = 1e-12
+            );
         }
     }
 
