@@ -123,7 +123,7 @@ impl Solid {
         let Ok(mut file) = File::create(path) else {
             return false;
         };
-        stl::write(&self.polygon(tolerance), &mut file, stl::StlType::Binary).is_ok()
+        stl::write(&self.polygon(tolerance), &mut file, stl::StlType::Ascii).is_ok()
     }
 
     /// Write this `Solid` to a STEP file and return true if that was successful.
