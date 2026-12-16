@@ -54,6 +54,22 @@ impl Bend for Straight {
     }
 }
 
+/// A rectangle along the coordinate axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Frame {
+    low: Point<2>,
+    high: Point<2>,
+}
+impl Frame {
+    /// Return true if there is a gap between this rectangle and another.
+    pub(crate) fn is_apart_from(&self, other: &Self) -> bool {
+        let is_beyond = |low: Point<2>, high: Point<2>| {
+            low.x() - high.x() > COINCIDENCE || low.y() - high.y() > COINCIDENCE
+        };
+        is_beyond(self.low, other.high) || is_beyond(other.low, self.high)
+    }
+}
+
 /// A directed piece of the boundary of a `Region`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Segment<B: Bend = Straight> {
@@ -285,6 +301,35 @@ impl<B: Bend> Segment<B> {
                 }
                 sweep
             }
+        }
+    }
+
+    /// Return a rectangle that contains this segment.
+    pub(crate) fn frame(&self) -> Frame {
+        let (points, margin) = match *self {
+            Self::Line { start, end } => (vec![start, end], Length::new::<meter>(0.)),
+            Self::Arc { start, center, .. } => (vec![center], start.distance_to(center)),
+            Self::Bent { .. } => {
+                let points: Vec<Point<2>> = (0..=8)
+                    .map(|step| self.point_at(step as f64 / 8.))
+                    .collect();
+                // between two points, the curve stays closer to them than they are apart
+                let margin = points
+                    .windows(2)
+                    .map(|pair| pair[0].distance_to(pair[1]))
+                    .fold(Length::new::<meter>(0.), Length::max);
+                (points, margin)
+            }
+        };
+        let pick = |choose: fn(Length, Length) -> Length, margin: Length| {
+            let chosen = points.iter().fold(points[0], |chosen, point| {
+                Point::<2>::new([choose(chosen.x(), point.x()), choose(chosen.y(), point.y())])
+            });
+            chosen + Point::<2>::new([margin, margin])
+        };
+        Frame {
+            low: pick(Length::min, -margin),
+            high: pick(Length::max, margin),
         }
     }
 

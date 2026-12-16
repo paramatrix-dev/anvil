@@ -150,13 +150,21 @@ impl<B: Bend> Region<B> {
 
     /// Return the pieces of two consecutive segments that are inside this `Region`.
     fn clip_halves(&self, halves: [Segment<B>; 2], side: Side) -> Vec<Segment<B>> {
+        let frames = [halves[0].frame(), halves[1].frame()];
         let cuts: Vec<Point<2>> = self
             .segments()
             .flat_map(|segment| {
+                // segments that are far away from the track do not have to be looked at closely
+                let frame = segment.frame();
                 let mut points: Vec<Point<2>> = halves
                     .iter()
-                    .flat_map(|half| half.intersection_candidates(segment))
+                    .zip(&frames)
+                    .filter(|(_, own_frame)| !own_frame.is_apart_from(&frame))
+                    .flat_map(|(half, _)| half.intersection_candidates(segment))
                     .collect();
+                if points.is_empty() && frames.iter().all(|own| own.is_apart_from(&frame)) {
+                    return points;
+                }
                 points.retain(|point| segment.contains(*point));
                 // segments along the track meet it at their ends
                 points.extend([segment.start(), segment.end()]);

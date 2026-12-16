@@ -6,7 +6,7 @@
 
 use crate::{Dir, Point, core::tolerance::COINCIDENCE};
 
-use super::{Bend, Loop, Region, Segment};
+use super::{Bend, Loop, Region, Segment, segment::Frame};
 
 /// Where a piece of the boundary of one region lies relative to another region.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,11 +106,20 @@ fn combine<B: Bend>(
 
 /// Return the segments of a region split at every point where they meet the boundary of another.
 fn split_at_other<B: Bend>(region: &Region<B>, other: &Region<B>) -> Vec<Segment<B>> {
+    let others: Vec<(&Segment<B>, Frame)> = other
+        .segments()
+        .map(|segment| (segment, segment.frame()))
+        .collect();
     region
         .segments()
         .flat_map(|segment| {
+            let frame = segment.frame();
             let mut points = vec![];
-            for other_segment in other.segments() {
+            for (other_segment, other_frame) in &others {
+                // segments that are far apart do not have to be looked at closely
+                if frame.is_apart_from(other_frame) {
+                    continue;
+                }
                 let mut candidates = segment.intersection_candidates(other_segment);
                 // overlapping segments meet at their ends instead of at intersections
                 candidates.extend([other_segment.start(), other_segment.end()]);
