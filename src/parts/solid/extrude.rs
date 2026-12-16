@@ -68,6 +68,7 @@ impl Solid {
                                 start: start_of(index),
                                 end: start_of(index + 1),
                                 curve: match *segment {
+                                    Segment::Bent { bend, .. } => match bend {},
                                     Segment::Line { .. } => Curve::Line,
                                     Segment::Arc {
                                         center,
@@ -89,6 +90,7 @@ impl Solid {
 
                 for (index, segment) in segments.iter().enumerate() {
                     let (surface, flipped) = match *segment {
+                        Segment::Bent { bend, .. } => match bend {},
                         Segment::Line { start, end } => {
                             let along = end.to_3d(plane).direction_from(start.to_3d(plane)).ok()?;
                             let surface = Surface::Plane {

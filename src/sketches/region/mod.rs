@@ -3,6 +3,7 @@
 //! This is a small geometry kernel of its own: all operations on a `Sketch` that do not leave the
 //! sketch plane are computed here instead of by the 3D backend.
 
+mod bent;
 mod boolean;
 mod clip;
 mod segment;
@@ -10,16 +11,16 @@ mod segment;
 use core::f64::consts::TAU;
 
 pub(crate) use clip::{Side, Track};
-pub(crate) use segment::Segment;
+pub(crate) use segment::{Bend, Segment, Straight};
 use uom::si::{angle::radian, area::square_meter, f64::Area, length::meter};
 
 use crate::{Angle, Edge, Length, Point, core::tolerance::NEGLIGIBLE_AREA};
 
 /// A closed chain of segments that does not intersect itself.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Loop(Vec<Segment>);
-impl Loop {
-    pub(crate) fn segments(&self) -> &[Segment] {
+pub(crate) struct Loop<B: Bend = Straight>(Vec<Segment<B>>);
+impl<B: Bend> Loop<B> {
+    pub(crate) fn segments(&self) -> &[Segment<B>] {
         &self.0
     }
 
@@ -48,7 +49,7 @@ impl Loop {
         (angle / TAU).round() as i32
     }
 
-    fn mapped(&self, map: impl Fn(&Segment) -> Segment) -> Self {
+    fn mapped(&self, map: impl Fn(&Segment<B>) -> Segment<B>) -> Self {
         Self(self.0.iter().map(map).collect())
     }
 
@@ -76,7 +77,7 @@ impl Loop {
 /// The boundaries of the areas are counter-clockwise loops and the boundaries of holes are
 /// clockwise loops, so the area is always to the left when travelling along a segment.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Region(Vec<Loop>);
+pub(crate) struct Region<B: Bend = Straight>(Vec<Loop<B>>);
 impl Region {
     /// Construct the `Region` enclosed by a closed chain of edges or return `None` if they do
     /// not enclose an area.
@@ -102,6 +103,44 @@ impl Region {
         }
     }
 
+    /// Return this `Region` moved by a vector.
+    pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|l| l.mapped(|s| s.translated(displacement)))
+                .collect(),
+        )
+    }
+
+    /// Return this `Region` rotated counter-clockwise around a point.
+    pub(crate) fn rotated(&self, around: Point<2>, angle: Angle) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|l| l.mapped(|s| s.rotated(around, angle)))
+                .collect(),
+        )
+    }
+
+    /// Return this `Region` scaled by a factor relative to a fixed point or `None` if nothing is
+    /// left of it.
+    pub(crate) fn scaled(&self, fixed_point: Point<2>, factor: f64) -> Option<Self> {
+        let scaled = Self(
+            self.0
+                .iter()
+                .map(|l| l.mapped(|s| s.scaled(fixed_point, factor)))
+                .collect(),
+        );
+        if scaled.area() < NEGLIGIBLE_AREA {
+            None
+        } else {
+            Some(scaled)
+        }
+    }
+}
+
+impl<B: Bend> Region<B> {
     /// Return the area spanned by this `Region`.
     pub(crate) fn area(&self) -> Area {
         self.0.iter().fold(Area::new::<square_meter>(0.), |sum, l| {
@@ -156,6 +195,9 @@ impl Region {
                         candidates.push(furthest);
                     }
                 }
+                if let Segment::Bent { .. } = segment {
+                    candidates.extend((1..32).map(|step| segment.point_at(step as f64 / 32.)));
+                }
                 candidates
             })
             .map(|point| point.distance_to(origin))
@@ -168,54 +210,18 @@ impl Region {
         winding_number != 0
     }
 
-    pub(crate) fn segments(&self) -> impl Iterator<Item = &Segment> {
+    pub(crate) fn segments(&self) -> impl Iterator<Item = &Segment<B>> {
         self.0.iter().flat_map(|l| l.0.iter())
-    }
-
-    /// Return this `Region` moved by a vector.
-    pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
-        Self(
-            self.0
-                .iter()
-                .map(|l| l.mapped(|s| s.translated(displacement)))
-                .collect(),
-        )
-    }
-
-    /// Return this `Region` rotated counter-clockwise around a point.
-    pub(crate) fn rotated(&self, around: Point<2>, angle: Angle) -> Self {
-        Self(
-            self.0
-                .iter()
-                .map(|l| l.mapped(|s| s.rotated(around, angle)))
-                .collect(),
-        )
-    }
-
-    /// Return this `Region` scaled by a factor relative to a fixed point or `None` if nothing is
-    /// left of it.
-    pub(crate) fn scaled(&self, fixed_point: Point<2>, factor: f64) -> Option<Self> {
-        let scaled = Self(
-            self.0
-                .iter()
-                .map(|l| l.mapped(|s| s.scaled(fixed_point, factor)))
-                .collect(),
-        );
-        if scaled.area() < NEGLIGIBLE_AREA {
-            None
-        } else {
-            Some(scaled)
-        }
     }
 
     /// Return the separate areas of this `Region` as pairs of an outer boundary and the
     /// boundaries of the holes inside it.
-    pub(crate) fn areas(&self) -> Vec<(Loop, Vec<Loop>)> {
-        let (boundaries, holes): (Vec<&Loop>, Vec<&Loop>) = self
+    pub(crate) fn areas(&self) -> Vec<(Loop<B>, Vec<Loop<B>>)> {
+        let (boundaries, holes): (Vec<&Loop<B>>, Vec<&Loop<B>>) = self
             .0
             .iter()
             .partition(|l| l.signed_area().is_sign_positive());
-        let mut areas: Vec<(Loop, Vec<Loop>)> = boundaries
+        let mut areas: Vec<(Loop<B>, Vec<Loop<B>>)> = boundaries
             .iter()
             .map(|boundary| ((*boundary).clone(), vec![]))
             .collect();

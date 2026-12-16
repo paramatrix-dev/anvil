@@ -5,7 +5,7 @@ use crate::{
     core::tolerance::{COINCIDENCE, NEGLIGIBLE_AREA},
 };
 
-use super::{Loop, Region, Segment, boolean::chain};
+use super::{Bend, Loop, Region, Segment, Straight, boolean::chain};
 
 /// The side of a line when looking along its direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,7 +17,7 @@ pub(crate) enum Side {
 /// A directed line or circle without ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // circles are only needed once parts are built on the native solid
-pub(crate) enum Track {
+pub(crate) enum Track<B: Bend = Straight> {
     Line {
         through: Point<2>,
         direction: Dir<2>,
@@ -27,12 +27,15 @@ pub(crate) enum Track {
         radius: Length,
         counter_clockwise: bool,
     },
+    /// Another kind of curve between two positions along it, which may stand for the same
+    /// point if the curve is closed.
+    Bent { bend: B, from: f64, to: f64 },
 }
 
-impl Region {
+impl<B: Bend> Region<B> {
     /// Construct a `Region` from pieces of its boundary in any order, which have the region on
     /// their left.
-    pub(crate) fn from_pieces(pieces: Vec<Segment>) -> Option<Self> {
+    pub(crate) fn from_pieces(pieces: Vec<Segment<B>>) -> Option<Self> {
         let loops: Vec<_> = chain(pieces)
             .into_iter()
             .filter(|l| l.signed_area().abs() > NEGLIGIBLE_AREA)
@@ -46,7 +49,7 @@ impl Region {
     }
 
     /// Return true if pieces of a boundary can be connected without leaving any piece behind.
-    pub(crate) fn are_closed(pieces: &[Segment]) -> bool {
+    pub(crate) fn are_closed(pieces: &[Segment<B>]) -> bool {
         let connected: usize = chain(pieces.to_vec()).iter().map(|l| l.0.len()).sum();
         connected == pieces.len()
     }
@@ -55,7 +58,10 @@ impl Region {
     /// region does not continue beyond a frame that surrounds all pieces.
     ///
     /// If the pieces only describe holes, the region is everything else within the frame.
-    pub(crate) fn from_pieces_within(pieces: Vec<Segment>, frame: Vec<Segment>) -> Option<Self> {
+    pub(crate) fn from_pieces_within(
+        pieces: Vec<Segment<B>>,
+        frame: Vec<Segment<B>>,
+    ) -> Option<Self> {
         let mut region = Self::from_pieces(pieces)?;
         let has_hole_without_area = region.0.iter().enumerate().any(|(index, hole)| {
             let on_hole = hole.0[0].midpoint();
@@ -76,7 +82,7 @@ impl Region {
 
     /// Construct a `Region` from closed boundaries, which run counter-clockwise around areas and
     /// clockwise around holes.
-    pub(crate) fn from_boundaries(boundaries: Vec<Vec<Segment>>) -> Option<Self> {
+    pub(crate) fn from_boundaries(boundaries: Vec<Vec<Segment<B>>>) -> Option<Self> {
         let region = Self(
             boundaries
                 .into_iter()
@@ -106,7 +112,7 @@ impl Region {
     ///
     /// Where the track runs along the boundary, it only counts as inside if the region is on the
     /// given side of the track. Pieces are not joined and a full circle results in at least two.
-    pub(crate) fn clip(&self, track: Track, side: Side) -> Vec<Segment> {
+    pub(crate) fn clip(&self, track: Track<B>, side: Side) -> Vec<Segment<B>> {
         match track {
             Track::Line { through, direction } => self
                 .clip_line(through, direction, side)
@@ -126,35 +132,46 @@ impl Region {
                     center,
                     counter_clockwise,
                 };
-                let halves = [arc(start, halfway), arc(halfway, start)];
-                let is_on_circle =
-                    |point: &Point<2>| (point.distance_to(center) - radius).abs() < COINCIDENCE;
-
-                let cuts: Vec<Point<2>> = self
-                    .segments()
-                    .flat_map(|segment| {
-                        let mut points = halves[0].intersection_candidates(segment);
-                        points.retain(|point| segment.contains(*point));
-                        // segments along the circle meet it at their ends
-                        points.extend(
-                            [segment.start(), segment.end()]
-                                .into_iter()
-                                .filter(is_on_circle),
-                        );
-                        points
-                    })
-                    .collect();
-                halves
-                    .iter()
-                    .flat_map(|half| half.split_at(&cuts))
-                    .filter(|piece| {
-                        piece.tangent_at(0.5).is_some_and(|direction| {
-                            self.contains_beside(piece.midpoint(), direction, side)
-                        })
-                    })
-                    .collect()
+                self.clip_halves([arc(start, halfway), arc(halfway, start)], side)
+            }
+            Track::Bent { bend, from, to } => {
+                let halfway = (from + to) / 2.;
+                let piece = |from: f64, to: f64| Segment::Bent {
+                    start: bend.point_at(from),
+                    end: bend.point_at(to),
+                    bend,
+                    from,
+                    to,
+                };
+                self.clip_halves([piece(from, halfway), piece(halfway, to)], side)
             }
         }
+    }
+
+    /// Return the pieces of two consecutive segments that are inside this `Region`.
+    fn clip_halves(&self, halves: [Segment<B>; 2], side: Side) -> Vec<Segment<B>> {
+        let cuts: Vec<Point<2>> = self
+            .segments()
+            .flat_map(|segment| {
+                let mut points: Vec<Point<2>> = halves
+                    .iter()
+                    .flat_map(|half| half.intersection_candidates(segment))
+                    .collect();
+                points.retain(|point| segment.contains(*point));
+                // segments along the track meet it at their ends
+                points.extend([segment.start(), segment.end()]);
+                points
+            })
+            .collect();
+        halves
+            .iter()
+            .flat_map(|half| half.split_at(&cuts))
+            .filter(|piece| {
+                piece.tangent_at(0.5).is_some_and(|direction| {
+                    self.contains_beside(piece.midpoint(), direction, side)
+                })
+            })
+            .collect()
     }
 
     /// Return the pieces of an infinite line that are inside this `Region`, in the direction of
@@ -290,7 +307,7 @@ mod tests {
 
     #[test]
     fn from_pieces_without_area() {
-        assert_eq!(Region::from_pieces(vec![]), None);
+        assert_eq!(Region::<Straight>::from_pieces(vec![]), None);
         assert_eq!(Region::from_pieces(vec![line(0., 0., 1., 0.)]), None);
     }
 

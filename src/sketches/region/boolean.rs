@@ -6,7 +6,7 @@
 
 use crate::{Dir, Point, core::tolerance::COINCIDENCE};
 
-use super::{Loop, Region, Segment};
+use super::{Bend, Loop, Region, Segment};
 
 /// Where a piece of the boundary of one region lies relative to another region.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,7 +19,7 @@ enum Location {
     OnBoundaryOppositeDirection,
 }
 
-impl Region {
+impl<B: Bend> Region<B> {
     /// Return the union of this `Region` and another.
     pub(crate) fn add(&self, other: &Self) -> Option<Self> {
         combine(
@@ -74,17 +74,17 @@ impl Region {
 ///
 /// Pieces of the second region that lie on the boundary of the first are never selected, because
 /// the first region already contributes them.
-fn combine(
-    region1: &Region,
-    region2: &Region,
+fn combine<B: Bend>(
+    region1: &Region<B>,
+    region2: &Region<B>,
     keep_from_region1: impl Fn(Location) -> bool,
     keep_from_region2: impl Fn(Location) -> bool,
     reverse_region2: bool,
-) -> Option<Region> {
+) -> Option<Region<B>> {
     let pieces1 = split_at_other(region1, region2);
     let pieces2 = split_at_other(region2, region1);
 
-    let mut selected: Vec<Segment> = pieces1
+    let mut selected: Vec<Segment<B>> = pieces1
         .into_iter()
         .filter(|piece| keep_from_region1(locate(piece, region2)))
         .collect();
@@ -105,7 +105,7 @@ fn combine(
 }
 
 /// Return the segments of a region split at every point where they meet the boundary of another.
-fn split_at_other(region: &Region, other: &Region) -> Vec<Segment> {
+fn split_at_other<B: Bend>(region: &Region<B>, other: &Region<B>) -> Vec<Segment<B>> {
     region
         .segments()
         .flat_map(|segment| {
@@ -126,7 +126,7 @@ fn split_at_other(region: &Region, other: &Region) -> Vec<Segment> {
 }
 
 /// Return where a piece of a boundary lies relative to a region whose boundary it does not cross.
-fn locate(piece: &Segment, region: &Region) -> Location {
+fn locate<B: Bend>(piece: &Segment<B>, region: &Region<B>) -> Location {
     let midpoint = piece.midpoint();
     for segment in region.segments() {
         let Some(t) = segment.parameter_of(midpoint) else {
@@ -151,7 +151,7 @@ fn locate(piece: &Segment, region: &Region) -> Location {
 ///
 /// Where more than one segment continues from a point, the one turning furthest to the left is
 /// followed, which keeps areas that only touch in a point separate.
-pub(super) fn chain(segments: Vec<Segment>) -> Vec<Loop> {
+pub(super) fn chain<B: Bend>(segments: Vec<Segment<B>>) -> Vec<Loop<B>> {
     let is_connected = |a: Point<2>, b: Point<2>| a.distance_to(b) < COINCIDENCE * 10.;
     let mut unused = segments;
     let mut loops = vec![];
@@ -195,7 +195,7 @@ fn left_turn(incoming: Option<Dir<2>>, outgoing: Option<Dir<2>>) -> f64 {
 }
 
 /// Remove the gaps between consecutive segments that result from limited precision.
-fn close(segments: Vec<Segment>) -> Loop {
+fn close<B: Bend>(segments: Vec<Segment<B>>) -> Loop<B> {
     let count = segments.len();
     Loop(
         (0..count)

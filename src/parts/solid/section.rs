@@ -354,14 +354,18 @@ fn frame_around<'a>(segments: impl Iterator<Item = &'a Segment>) -> Vec<Segment>
     let mut high = [f64::NEG_INFINITY; 2];
     for segment in segments {
         let reach = match *segment {
-            Segment::Line { .. } => 0.,
             Segment::Arc { start, center, .. } => start.distance_to(center).value,
+            _ => 0.,
         };
-        let middle = match *segment {
-            Segment::Line { start, .. } => start,
-            Segment::Arc { center, .. } => center,
-        };
-        for point in [segment.start(), segment.end(), middle] {
+        let mut points = vec![segment.start(), segment.end()];
+        match *segment {
+            Segment::Line { .. } => {}
+            Segment::Arc { center, .. } => points.push(center),
+            Segment::Bent { .. } => {
+                points.extend((1..32).map(|step| segment.point_at(step as f64 / 32.)));
+            }
+        }
+        for point in points {
             for (axis, coordinate) in [point.x().value, point.y().value].into_iter().enumerate() {
                 low[axis] = low[axis].min(coordinate - reach);
                 high[axis] = high[axis].max(coordinate + reach);

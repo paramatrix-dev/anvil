@@ -1,15 +1,62 @@
 use core::f64::consts::TAU;
 
-use uom::si::{angle::radian, area::square_meter, f64::Area};
+use uom::si::{angle::radian, area::square_meter, f64::Area, length::meter};
 
 use crate::{
     Angle, Dir, Edge, IntoAngle, Length, Point,
     core::tolerance::{COINCIDENCE, NEGLIGIBLE_AREA},
 };
 
+use super::bent::{quadrature, roots, velocity, winding};
+
+/// A curve that is neither a line nor a circle, which segments can follow.
+///
+/// Positions along the curve are numbers that change smoothly with the point they stand for, at
+/// a rate that is comparable to the angle by which the curve turns.
+pub(crate) trait Bend: Copy + core::fmt::Debug + PartialEq {
+    /// Return the point at a position along the curve.
+    fn point_at(&self, position: f64) -> Point<2>;
+
+    /// Return the position of a point on the curve or `None` if the curve does not pass through
+    /// the point.
+    ///
+    /// If the curve passes through the point more than once, the position that is closest to
+    /// another position is returned.
+    fn position_of(&self, point: Point<2>, near: f64) -> Option<f64>;
+
+    /// Return a length that is zero for points on the curve, has different signs on its two
+    /// sides and is close to the distance of the point for points next to the curve.
+    fn distance_to(&self, point: Point<2>) -> Length;
+
+    /// Return the curve as it appears from the other side of its plane, in coordinates whose
+    /// x-axis points the other way. Positions along the curve stay the same.
+    fn seen_from_behind(&self) -> Self;
+}
+
+/// The curves next to lines and circles that the boundary of a `Sketch` can follow: none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Straight {}
+impl Bend for Straight {
+    fn point_at(&self, _: f64) -> Point<2> {
+        match *self {}
+    }
+
+    fn position_of(&self, _: Point<2>, _: f64) -> Option<f64> {
+        match *self {}
+    }
+
+    fn distance_to(&self, _: Point<2>) -> Length {
+        match *self {}
+    }
+
+    fn seen_from_behind(&self) -> Self {
+        match *self {}
+    }
+}
+
 /// A directed piece of the boundary of a `Region`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Segment {
+pub(crate) enum Segment<B: Bend = Straight> {
     /// A straight line between two points.
     Line { start: Point<2>, end: Point<2> },
     /// A section of a circle that spans less than a full turn.
@@ -18,6 +65,14 @@ pub(crate) enum Segment {
         end: Point<2>,
         center: Point<2>,
         counter_clockwise: bool,
+    },
+    /// A section of another kind of curve between two positions along it.
+    Bent {
+        start: Point<2>,
+        end: Point<2>,
+        bend: B,
+        from: f64,
+        to: f64,
     },
 }
 impl Segment {
@@ -81,24 +136,69 @@ impl Segment {
         match self {
             Self::Line { start, end } => Edge::Line(start, end),
             Self::Arc { start, end, .. } => Edge::Arc(start, self.midpoint(), end),
+            Self::Bent { bend, .. } => match bend {},
         }
     }
 
+    pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
+        self.mapped(|point| point + displacement)
+    }
+
+    /// Return this segment rotated counter-clockwise around a point.
+    pub(crate) fn rotated(&self, around: Point<2>, angle: Angle) -> Self {
+        self.mapped(|point| around + (point - around).rotated(angle))
+    }
+
+    /// Return this segment scaled by a factor relative to a fixed point.
+    pub(crate) fn scaled(&self, fixed_point: Point<2>, factor: f64) -> Self {
+        self.mapped(|point| fixed_point + (point - fixed_point) * factor)
+    }
+
+    /// Apply a transformation that preserves angles and orientation to all points.
+    fn mapped(&self, map: impl Fn(Point<2>) -> Point<2>) -> Self {
+        match *self {
+            Self::Line { start, end } => Self::Line {
+                start: map(start),
+                end: map(end),
+            },
+            Self::Arc {
+                start,
+                end,
+                center,
+                counter_clockwise,
+            } => Self::Arc {
+                start: map(start),
+                end: map(end),
+                center: map(center),
+                counter_clockwise,
+            },
+            Self::Bent { bend, .. } => match bend {},
+        }
+    }
+}
+
+impl<B: Bend> Segment<B> {
     pub(crate) fn start(&self) -> Point<2> {
         match self {
-            Self::Line { start, .. } | Self::Arc { start, .. } => *start,
+            Self::Line { start, .. } | Self::Arc { start, .. } | Self::Bent { start, .. } => *start,
         }
     }
 
     pub(crate) fn end(&self) -> Point<2> {
         match self {
-            Self::Line { end, .. } | Self::Arc { end, .. } => *end,
+            Self::Line { end, .. } | Self::Arc { end, .. } | Self::Bent { end, .. } => *end,
         }
     }
 
     pub(crate) fn with_start(mut self, new_start: Point<2>) -> Self {
         match &mut self {
             Self::Line { start, .. } | Self::Arc { start, .. } => *start = new_start,
+            Self::Bent {
+                start, bend, from, ..
+            } => {
+                *start = new_start;
+                *from = bend.position_of(new_start, *from).unwrap_or(*from);
+            }
         }
         self
     }
@@ -106,6 +206,10 @@ impl Segment {
     pub(crate) fn with_end(mut self, new_end: Point<2>) -> Self {
         match &mut self {
             Self::Line { end, .. } | Self::Arc { end, .. } => *end = new_end,
+            Self::Bent { end, bend, to, .. } => {
+                *end = new_end;
+                *to = bend.position_of(new_end, *to).unwrap_or(*to);
+            }
         }
         self
     }
@@ -128,15 +232,28 @@ impl Segment {
                 center,
                 counter_clockwise: !counter_clockwise,
             },
+            Self::Bent {
+                start,
+                end,
+                bend,
+                from,
+                to,
+            } => Self::Bent {
+                start: end,
+                end: start,
+                bend,
+                from: to,
+                to: from,
+            },
         }
     }
 
     /// Return the angle an arc spans, which is positive for counter-clockwise arcs.
     ///
-    /// Lines span no angle.
+    /// Lines span no angle and other curves are treated like them.
     pub(crate) fn sweep(&self) -> Angle {
         match *self {
-            Self::Line { .. } => 0.rad(),
+            Self::Line { .. } | Self::Bent { .. } => 0.rad(),
             Self::Arc {
                 start,
                 end,
@@ -164,6 +281,13 @@ impl Segment {
             Self::Arc { start, center, .. } => {
                 start.distance_to(center) * self.sweep().abs().get::<radian>()
             }
+            // the sum of many short lines along the curve is close enough for all uses
+            Self::Bent { .. } => (0..32)
+                .map(|step| {
+                    let (start, end) = (step as f64 / 32., (step + 1) as f64 / 32.);
+                    self.point_at(start).distance_to(self.point_at(end))
+                })
+                .fold(Length::new::<meter>(0.), |sum, length| sum + length),
         }
     }
 
@@ -173,6 +297,21 @@ impl Segment {
         match *self {
             Self::Line { start, end } => start + (end - start) * t,
             Self::Arc { start, center, .. } => center + (start - center).rotated(self.sweep() * t),
+            Self::Bent {
+                start,
+                end,
+                bend,
+                from,
+                to,
+            } => {
+                if t <= 0. {
+                    start
+                } else if t >= 1. {
+                    end
+                } else {
+                    bend.point_at(from + (to - from) * t)
+                }
+            }
         }
     }
 
@@ -196,6 +335,20 @@ impl Segment {
                 } else {
                     Some(radial.perpendicular().perpendicular().perpendicular())
                 }
+            }
+            Self::Bent { bend, from, to, .. } => {
+                // the direction between points shortly before and after, which are all taken
+                // from the segment itself at its ends
+                const STEP: f64 = 1e-3;
+                let position = |steps: f64| bend.point_at(from + (to - from) * (t + steps * STEP));
+                let travel = if t < STEP {
+                    position(1.) * 4. - position(0.) * 3. - position(2.)
+                } else if t > 1. - STEP {
+                    position(0.) * 3. - position(-1.) * 4. + position(-2.)
+                } else {
+                    position(1.) - position(-1.)
+                };
+                Dir::<2>::try_from([travel.x().value, travel.y().value]).ok()
             }
         }
     }
@@ -240,6 +393,23 @@ impl Segment {
                 } else {
                     None
                 }
+            }
+            Self::Bent {
+                start,
+                end,
+                bend,
+                from,
+                to,
+            } => {
+                if point.distance_to(start) <= COINCIDENCE {
+                    return Some(0.);
+                }
+                if point.distance_to(end) <= COINCIDENCE {
+                    return Some(1.);
+                }
+                let position = bend.position_of(point, (from + to) / 2.)?;
+                let t = (position - from) / (to - from);
+                (t > 0. && t < 1.).then_some(t)
             }
         }
     }
@@ -304,6 +474,53 @@ impl Segment {
                     ..
                 },
             ) => circle_circle(center, start.distance_to(center), c, s.distance_to(c)),
+            (
+                Self::Bent { bend, from, to, .. },
+                Self::Bent {
+                    bend: other_bend, ..
+                },
+            ) => {
+                let distance = |position: f64| other_bend.distance_to(bend.point_at(position));
+                let shares_curve = (0..=8)
+                    .map(|step| distance(from + (to - from) * (step as f64 / 8.)))
+                    .all(|distance| distance.abs() <= COINCIDENCE);
+                if shares_curve {
+                    return vec![];
+                }
+                roots(
+                    |position| distance(position).value,
+                    from,
+                    to,
+                    COINCIDENCE.value,
+                )
+                .into_iter()
+                .map(|position| bend.point_at(position))
+                .collect()
+            }
+            (Self::Bent { bend, from, to, .. }, straight)
+            | (straight, Self::Bent { bend, from, to, .. }) => {
+                let distance = |position: f64| {
+                    let point = bend.point_at(position);
+                    match straight {
+                        Self::Arc { start, center, .. } => {
+                            point.distance_to(center) - start.distance_to(center)
+                        }
+                        _ => {
+                            let along = straight.end() - straight.start();
+                            along.cross(point - straight.start()) / along.norm()
+                        }
+                    }
+                };
+                roots(
+                    |position| distance(position).value,
+                    from,
+                    to,
+                    COINCIDENCE.value,
+                )
+                .into_iter()
+                .map(|position| bend.point_at(position))
+                .collect()
+            }
         }
     }
 
@@ -312,6 +529,16 @@ impl Segment {
     ///
     /// Summed over a counter-clockwise loop, the areas result in the enclosed area.
     pub(crate) fn area_contributions(&self) -> Vec<(Area, Point<2>)> {
+        if let Self::Bent { bend, from, to, .. } = *self {
+            // thin triangles between the origin and short pieces of the curve
+            return quadrature(from, to)
+                .map(|(position, weight)| {
+                    let point = bend.point_at(position);
+                    let travel = velocity(|position| bend.point_at(position), position) * weight;
+                    (point.cross(travel) / 2., point * (2. / 3.))
+                })
+                .collect();
+        }
         let (start, end) = (self.start(), self.end());
         // the triangle between the origin and the ends of the segment
         let mut contributions = vec![(start.cross(end) / 2., (start + end) / 3.)];
@@ -346,6 +573,12 @@ impl Segment {
         let chord_angle = to_start.cross(to_end).atan2(to_start.dot(to_end));
         match *self {
             Self::Line { .. } => chord_angle,
+            Self::Bent { bend, from, to, .. } => Angle::new::<radian>(winding(
+                &|position| bend.point_at(position),
+                from,
+                to,
+                point,
+            )),
             Self::Arc {
                 start,
                 end,
@@ -381,20 +614,6 @@ impl Segment {
         }
     }
 
-    pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
-        self.mapped(|point| point + displacement)
-    }
-
-    /// Return this segment rotated counter-clockwise around a point.
-    pub(crate) fn rotated(&self, around: Point<2>, angle: Angle) -> Self {
-        self.mapped(|point| around + (point - around).rotated(angle))
-    }
-
-    /// Return this segment scaled by a factor relative to a fixed point.
-    pub(crate) fn scaled(&self, fixed_point: Point<2>, factor: f64) -> Self {
-        self.mapped(|point| fixed_point + (point - fixed_point) * factor)
-    }
-
     /// Return this segment mirrored at the y-axis and traversed in the opposite direction, so
     /// that whatever was on its left stays on its left.
     pub(crate) fn seen_from_behind(&self) -> Self {
@@ -416,26 +635,18 @@ impl Segment {
                 center: swap(center),
                 counter_clockwise,
             },
-        }
-    }
-
-    /// Apply a transformation that preserves angles and orientation to all points.
-    fn mapped(&self, map: impl Fn(Point<2>) -> Point<2>) -> Self {
-        match *self {
-            Self::Line { start, end } => Self::Line {
-                start: map(start),
-                end: map(end),
-            },
-            Self::Arc {
+            Self::Bent {
                 start,
                 end,
-                center,
-                counter_clockwise,
-            } => Self::Arc {
-                start: map(start),
-                end: map(end),
-                center: map(center),
-                counter_clockwise,
+                bend,
+                from,
+                to,
+            } => Self::Bent {
+                start: swap(end),
+                end: swap(start),
+                bend: bend.seen_from_behind(),
+                from: to,
+                to: from,
             },
         }
     }
@@ -474,6 +685,33 @@ impl Segment {
                     end: e,
                     center,
                     counter_clockwise,
+                })
+            }
+            (
+                Self::Bent {
+                    start,
+                    bend,
+                    from,
+                    to,
+                    ..
+                },
+                Self::Bent {
+                    end,
+                    bend: next_bend,
+                    from: next_from,
+                    to: next_to,
+                    ..
+                },
+            ) => {
+                let continues = bend == next_bend
+                    && (next_from - to).abs() <= (to - from).abs() * 1e-9
+                    && (to - from) * (next_to - next_from) > 0.;
+                continues.then_some(Self::Bent {
+                    start,
+                    end,
+                    bend,
+                    from,
+                    to: next_to,
                 })
             }
             _ => None,
