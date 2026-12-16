@@ -1,4 +1,4 @@
-use uom::si::length::meter;
+use uom::si::{angle::radian, length::meter};
 
 use crate::{
     Dir, Length, Plane, Point,
@@ -21,14 +21,39 @@ pub(crate) enum Beside {
     Below,
 }
 
+/// A ball and a box along the coordinate axes that both contain a face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Enclosure {
+    center: Point<3>,
+    radius: Length,
+    low: Point<3>,
+    high: Point<3>,
+}
+impl Enclosure {
+    /// Return true if the boxes have a gap between them.
+    fn is_apart_from(&self, other: &Self) -> bool {
+        let is_above = |low: Point<3>, high: Point<3>| {
+            let gap = low - high;
+            gap.x() > COINCIDENCE || gap.y() > COINCIDENCE || gap.z() > COINCIDENCE
+        };
+        is_above(self.low, other.high) || is_above(other.low, self.high)
+    }
+}
+
+/// The face a section is needed for, which allows to ignore what is far away from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Focus<'a> {
+    enclosure: Enclosure,
+    region: &'a Region,
+}
+
 impl Solid {
-    /// Return the area of a flat face in the coordinates of a plane whose normal points out of
-    /// this `Solid`, or `None` if the face is not flat.
-    pub(crate) fn flat_region(&self, face: &SolidFace) -> Option<(Plane, Region)> {
-        match self.face_region(face)? {
-            (Chart::Plane(plane), region) => Some((plane, region)),
-            _ => None,
-        }
+    /// Return a face and its area on its chart as the focus of a section.
+    pub(crate) fn focus<'a>(&self, face: &SolidFace, region: &'a Region) -> Option<Focus<'a>> {
+        Some(Focus {
+            enclosure: self.enclosure(face)?,
+            region,
+        })
     }
 
     /// Return the area where a surface is inside this `Solid`, on a chart of the surface.
@@ -40,6 +65,20 @@ impl Solid {
         chart: &Chart,
         beside: Beside,
     ) -> Result<Option<Region>, Unsupported> {
+        self.section_near(chart, None, beside)
+    }
+
+    /// Return the area where a surface is inside this `Solid` like [`Solid::section`], which is
+    /// only reliable close to the focus if there is one.
+    ///
+    /// Without a focus, a single face that crosses the surface in a curve that is not supported
+    /// is an error. With a focus, such a face is left out if it is far away from it.
+    pub(crate) fn section_near(
+        &self,
+        chart: &Chart,
+        focus: Option<&Focus>,
+        beside: Beside,
+    ) -> Result<Option<Region>, Unsupported> {
         // seen along the curve where a face crosses the surface, the outside of the surface is
         // on the left
         let side = match beside {
@@ -49,11 +88,27 @@ impl Solid {
         let surface = chart.surface();
 
         let mut pieces: Vec<Segment> = vec![];
+        let mut is_incomplete = false;
         for face in &self.faces {
             let traces = match traces(&surface, &face.surface) {
                 Ok(traces) => traces,
-                Err(Unsupported) if !self.reaches(face, &surface) => continue,
-                Err(Unsupported) => return Err(Unsupported),
+                Err(Unsupported) => {
+                    let Some(enclosure) = self.enclosure(face) else {
+                        return Err(Unsupported);
+                    };
+                    let distance = surface.distance_to(enclosure.center).abs();
+                    if distance > enclosure.radius + COINCIDENCE {
+                        // the face does not reach the surface at all
+                        continue;
+                    }
+                    let is_far_away =
+                        focus.is_some_and(|focus| focus.enclosure.is_apart_from(&enclosure));
+                    if !is_far_away {
+                        return Err(Unsupported);
+                    }
+                    is_incomplete = true;
+                    continue;
+                }
             };
             if traces.is_empty() {
                 continue;
@@ -80,34 +135,50 @@ impl Solid {
         }
         pieces.extend(chart.closing(&pieces));
 
-        let Chart::Sphere { radius, reach, .. } = *chart else {
-            return Ok(Region::from_pieces(pieces));
+        // the area is everything inside of its boundary, unless a part of the boundary is
+        // missing or the surface is closed: then there may also be area outside of all pieces
+        let surroundings = match (*chart, focus) {
+            (Chart::Sphere { reach, .. }, _) => {
+                let zero = Length::new::<meter>(0.);
+                let (right, left) = (
+                    Point::<2>::new([reach, zero]),
+                    Point::<2>::new([-reach, zero]),
+                );
+                let half = |start, end| Segment::Arc {
+                    start,
+                    end,
+                    center: Point::<2>::origin(),
+                    counter_clockwise: true,
+                };
+                vec![half(right, left), half(left, right)]
+            }
+            (_, Some(focus)) if is_incomplete => {
+                frame_around(pieces.iter().chain(focus.region.segments()))
+            }
+            _ => return Ok(Region::from_pieces(pieces)),
         };
-        // unlike planes and cylinders, a sphere can be inside of a solid as a whole
-        let zero = Length::new::<meter>(0.);
-        let (right, left) = (
-            Point::<2>::new([reach, zero]),
-            Point::<2>::new([-reach, zero]),
-        );
-        let half = |start, end| Segment::Arc {
-            start,
-            end,
-            center: Point::<2>::origin(),
-            counter_clockwise: true,
-        };
-        let whole_chart = vec![half(right, left), half(left, right)];
-        if !pieces.is_empty() {
-            return Ok(Region::from_pieces_within(pieces, whole_chart));
+        if is_incomplete && !Region::are_closed(&pieces) {
+            return Err(Unsupported);
         }
-        let on_chart = chart.lift(Point::<2>::new([reach * 0.31, reach * 0.17]));
-        let outward = chart.outward_at(on_chart).ok_or(Unsupported)?;
-        let distance = (radius * 1e-6).max(COINCIDENCE * 100.);
-        let beside_chart = match beside {
-            Beside::Above => on_chart + outward * distance,
-            Beside::Below => on_chart - outward * distance,
+        if !pieces.is_empty() {
+            return Ok(Region::from_pieces_within(pieces, surroundings));
+        }
+
+        // without any boundary, the surface is either inside or outside as a whole
+        let on_chart = match (*chart, focus) {
+            (_, Some(focus)) => focus.region.unremarkable_point().ok_or(Unsupported)?,
+            (Chart::Sphere { reach, .. }, None) => Point::<2>::new([reach * 0.31, reach * 0.17]),
+            _ => return Ok(None),
         };
-        Ok(if self.contains(beside_chart)? {
-            Region::from_pieces(whole_chart)
+        let on_surface = chart.lift(on_chart);
+        let outward = chart.outward_at(on_surface).ok_or(Unsupported)?;
+        let distance = COINCIDENCE * 100.;
+        let beside_surface = match beside {
+            Beside::Above => on_surface + outward * distance,
+            Beside::Below => on_surface - outward * distance,
+        };
+        Ok(if self.contains(beside_surface)? {
+            Region::from_pieces(surroundings)
         } else {
             None
         })
@@ -138,35 +209,100 @@ impl Solid {
         Err(Unsupported)
     }
 
-    /// Return false if a face is too far away from a surface to meet it.
-    fn reaches(&self, face: &SolidFace, surface: &Surface) -> bool {
-        let spans: Vec<Span> = face
+    /// Return a ball and a box that contain a face.
+    fn enclosure(&self, face: &SolidFace) -> Option<Enclosure> {
+        // points along the boundary, none of which is further away from the boundary between
+        // them than the slack
+        let mut slack = Length::new::<meter>(0.);
+        let mut points = vec![];
+        for span in face
             .boundaries
             .iter()
             .flatten()
-            .flat_map(|edge_use| self.spans(*edge_use))
-            .collect();
-        if spans.is_empty() {
-            return true;
-        }
-        let middle = spans.iter().fold(Point::<3>::origin(), |sum, span| {
-            sum + (span.start - Point::<3>::origin()) * (1. / spans.len() as f64)
-        });
-        // the radius of a ball around the middle that contains the face
-        let mut extent = spans
-            .iter()
-            .map(|span| match span.curve {
-                Curve::Line => middle.distance_to(span.start),
+            .flat_map(|u| self.spans(*u))
+        {
+            match span.curve {
+                Curve::Line => points.push(span.start),
                 Curve::Circle { center, .. } => {
-                    middle.distance_to(center) + center.distance_to(span.start)
+                    points.extend((0..16).map(|step| span.point_at(step as f64 / 16.)));
+                    let step = span.sweep().get::<radian>() / 16.;
+                    slack = slack.max(center.distance_to(span.start) * (2. * (step / 4.).sin()));
                 }
-            })
-            .fold(Length::new::<meter>(0.), Length::max);
-        if let Surface::Sphere { center, radius } = face.surface {
-            extent = extent.max(middle.distance_to(center) + radius);
+            }
         }
-        surface.distance_to(middle).abs() <= extent + COINCIDENCE
+        if let Surface::Sphere { center, radius } = face.surface {
+            // a face on a sphere bulges out between the points on its boundary
+            let corner = Point::<3>::new([radius; 3]);
+            return Some(Enclosure {
+                center,
+                radius,
+                low: center - corner,
+                high: center + corner,
+            });
+        }
+
+        let first = *points.first()?;
+        let pick = |choose: fn(Length, Length) -> Length| {
+            points.iter().fold(first, |chosen, point| {
+                Point::<3>::new([
+                    choose(chosen.x(), point.x()),
+                    choose(chosen.y(), point.y()),
+                    choose(chosen.z(), point.z()),
+                ])
+            })
+        };
+        let center = points.iter().fold(Point::<3>::origin(), |sum, point| {
+            sum + (*point - Point::<3>::origin()) * (1. / points.len() as f64)
+        });
+        let radius = points
+            .iter()
+            .map(|point| center.distance_to(*point))
+            .fold(Length::new::<meter>(0.), Length::max);
+        let margin = Point::<3>::new([slack; 3]);
+        Some(Enclosure {
+            center,
+            radius: radius + slack,
+            low: pick(Length::min) - margin,
+            high: pick(Length::max) + margin,
+        })
     }
+}
+
+/// Return a rectangle with some distance around segments.
+fn frame_around<'a>(segments: impl Iterator<Item = &'a Segment>) -> Vec<Segment> {
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    for segment in segments {
+        let reach = match *segment {
+            Segment::Line { .. } => 0.,
+            Segment::Arc { start, center, .. } => start.distance_to(center).value,
+        };
+        let middle = match *segment {
+            Segment::Line { start, .. } => start,
+            Segment::Arc { center, .. } => center,
+        };
+        for point in [segment.start(), segment.end(), middle] {
+            for (axis, coordinate) in [point.x().value, point.y().value].into_iter().enumerate() {
+                low[axis] = low[axis].min(coordinate - reach);
+                high[axis] = high[axis].max(coordinate + reach);
+            }
+        }
+    }
+    let margin = 1. + (high[0] - low[0]).max(high[1] - low[1]);
+    let corner =
+        |x: f64, y: f64| Point::<2>::new([Length::new::<meter>(x), Length::new::<meter>(y)]);
+    let corners = [
+        corner(low[0] - margin, low[1] - margin),
+        corner(high[0] + margin, low[1] - margin),
+        corner(high[0] + margin, high[1] + margin),
+        corner(low[0] - margin, high[1] + margin),
+    ];
+    (0..4)
+        .map(|index| Segment::Line {
+            start: corners[index],
+            end: corners[(index + 1) % 4],
+        })
+        .collect()
 }
 
 /// Return the curve in which a face crosses a surface in the direction that has the inside of

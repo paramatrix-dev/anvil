@@ -1,6 +1,6 @@
-use crate::{Plane, faces::Surface, sketches::Region};
+use crate::sketches::Region;
 
-use super::{Curve, Solid, chart::Chart, section::Beside};
+use super::{Defect, Solid, Unsupported, chart::Chart, section::Beside};
 
 /// The ways to combine two solids.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -10,35 +10,35 @@ enum Operation {
     Intersect,
 }
 
+/// The reason why two solids could not be combined.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Failure {
+    /// Surfaces of the solids meet in a curve that is neither a line nor a circle.
+    Unsupported,
+    /// The faces of the result do not enclose a volume.
+    Broken(Defect),
+}
+impl From<Unsupported> for Failure {
+    fn from(_: Unsupported) -> Self {
+        Self::Unsupported
+    }
+}
+
 impl Solid {
     /// Return the union of this `Solid` and another.
-    ///
-    /// `None` is also returned if one of the solids has curved faces, which is not supported yet.
-    pub(crate) fn add(&self, other: &Self) -> Option<Self> {
+    pub(crate) fn add(&self, other: &Self) -> Result<Option<Self>, Failure> {
         combine(self, other, Operation::Add)
     }
 
     /// Return this `Solid` without the volume it shares with another or `None` if nothing is
     /// left of it.
-    ///
-    /// `None` is also returned if one of the solids has curved faces, which is not supported yet.
-    pub(crate) fn subtract(&self, other: &Self) -> Option<Self> {
+    pub(crate) fn subtract(&self, other: &Self) -> Result<Option<Self>, Failure> {
         combine(self, other, Operation::Subtract)
     }
 
     /// Return the volume this `Solid` shares with another or `None` if they do not overlap.
-    ///
-    /// `None` is also returned if one of the solids has curved faces, which is not supported yet.
-    pub(crate) fn intersect(&self, other: &Self) -> Option<Self> {
+    pub(crate) fn intersect(&self, other: &Self) -> Result<Option<Self>, Failure> {
         combine(self, other, Operation::Intersect)
-    }
-
-    fn has_only_flat_faces(&self) -> bool {
-        let flat_faces = self
-            .faces
-            .iter()
-            .all(|face| matches!(face.surface, Surface::Plane { .. }));
-        flat_faces && self.edges.iter().all(|edge| edge.curve == Curve::Line)
     }
 }
 
@@ -47,29 +47,32 @@ impl Solid {
 /// A location on a face of one solid is inside the other solid if the other solid is present
 /// right above and right below it. If it is present on one side only, both solids have a face
 /// there. These parts are taken from the first solid, so they do not end up in the result twice.
-fn combine(first: &Solid, second: &Solid, operation: Operation) -> Option<Solid> {
-    if !first.has_only_flat_faces() || !second.has_only_flat_faces() {
-        return None;
-    }
-    let mut faces: Vec<(Plane, Region)> = vec![];
+fn combine(first: &Solid, second: &Solid, operation: Operation) -> Result<Option<Solid>, Failure> {
+    let mut faces: Vec<(Chart, Region)> = vec![];
 
     for face in first.faces() {
-        let (plane, region) = first.flat_region(face)?;
+        let Some((chart, region)) = first.face_region(face) else {
+            continue;
+        };
+        let focus = first.focus(face, &region);
         // above a face is outside of its own solid and below is inside
-        let above = second.section(&Chart::Plane(plane), Beside::Above).ok()?;
-        let below = second.section(&Chart::Plane(plane), Beside::Below).ok()?;
+        let above = second.section_near(&chart, focus.as_ref(), Beside::Above)?;
+        let below = second.section_near(&chart, focus.as_ref(), Beside::Below)?;
         let kept = match operation {
             Operation::Add => without(Some(region), above),
             Operation::Subtract => without(Some(region), below),
             Operation::Intersect => overlap(Some(region), below),
         };
-        faces.extend(kept.map(|region| (plane, region)));
+        faces.extend(kept.map(|region| (chart, region)));
     }
 
     for face in second.faces() {
-        let (plane, region) = second.flat_region(face)?;
-        let above = first.section(&Chart::Plane(plane), Beside::Above).ok()?;
-        let below = first.section(&Chart::Plane(plane), Beside::Below).ok()?;
+        let Some((chart, region)) = second.face_region(face) else {
+            continue;
+        };
+        let focus = second.focus(face, &region);
+        let above = first.section_near(&chart, focus.as_ref(), Beside::Above)?;
+        let below = first.section_near(&chart, focus.as_ref(), Beside::Below)?;
         let kept = match operation {
             Operation::Add => without(without(Some(region), above), below),
             Operation::Subtract | Operation::Intersect => {
@@ -81,18 +84,17 @@ fn combine(first: &Solid, second: &Solid, operation: Operation) -> Option<Solid>
         };
         if operation == Operation::Subtract {
             // what was removed is now outside, so the face is seen from its other side
-            let behind = Plane::new(plane.origin(), plane.y(), plane.x()).ok()?;
+            let behind = chart.seen_from_behind().ok_or(Failure::Unsupported)?;
             faces.push((behind, region.seen_from_behind()));
         } else {
-            faces.push((plane, region));
+            faces.push((chart, region));
         }
     }
 
-    let faces: Vec<(Chart, Region)> = faces
-        .into_iter()
-        .map(|(plane, region)| (Chart::Plane(plane), region))
-        .collect();
-    Solid::from_faces(&faces)
+    if faces.is_empty() {
+        return Ok(None);
+    }
+    Solid::from_faces(&faces).map(Some).map_err(Failure::Broken)
 }
 
 fn without(region: Option<Region>, removed: Option<Region>) -> Option<Region> {
@@ -111,6 +113,8 @@ mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
     use uom::si::volume::cubic_meter;
 
+    use core::f64::consts::PI;
+
     use super::*;
     use crate::{Axis, IntoAngle, IntoLength, Point, point};
 
@@ -128,18 +132,41 @@ mod tests {
         cuboid([0.; 3], [1.; 3])
     }
 
-    fn volume(solid: &Option<Solid>) -> f64 {
+    type Outcome = Result<Option<Solid>, Failure>;
+
+    fn volume(solid: &Outcome) -> f64 {
         match solid {
-            Some(solid) => {
+            Ok(Some(solid)) => {
                 assert_eq!(solid.validate(), Ok(()));
                 solid.volume().get::<cubic_meter>()
             }
-            None => 0.,
+            Ok(None) => 0.,
+            Err(failure) => panic!("{failure:?}"),
         }
     }
 
-    fn center(solid: &Option<Solid>) -> Point<3> {
-        solid.as_ref().unwrap().center()
+    fn face_count(solid: &Outcome) -> usize {
+        solid.clone().unwrap().unwrap().faces().len()
+    }
+
+    fn cylinder(radius: f64, bottom: f64, top: f64) -> Solid {
+        Solid::cylinder(radius.m(), (top - bottom).m())
+            .unwrap()
+            .translated(point!(0.m(), 0.m(), ((top + bottom) / 2.).m()))
+    }
+
+    fn sphere(radius: f64, x: f64) -> Solid {
+        Solid::sphere(radius.m())
+            .unwrap()
+            .translated(point!(x.m(), 0.m(), 0.m()))
+    }
+
+    fn block() -> Solid {
+        cuboid([-1.; 3], [1.; 3])
+    }
+
+    fn center(solid: &Outcome) -> Point<3> {
+        solid.clone().unwrap().unwrap().center()
     }
 
     #[test]
@@ -177,7 +204,7 @@ mod tests {
     fn touching_in_a_face() {
         let other = cuboid([1., 0., 0.], [2., 1., 1.]);
         assert_relative_eq!(volume(&cube().add(&other)), 2.);
-        assert_eq!(cube().intersect(&other), None);
+        assert_eq!(cube().intersect(&other), Ok(None));
         assert_relative_eq!(volume(&cube().subtract(&other)), 1.);
     }
 
@@ -185,7 +212,7 @@ mod tests {
     fn touching_in_part_of_a_face() {
         let other = cuboid([1., 0.5, 0.5], [2., 1.5, 1.5]);
         assert_relative_eq!(volume(&cube().add(&other)), 2.);
-        assert_eq!(cube().intersect(&other), None);
+        assert_eq!(cube().intersect(&other), Ok(None));
         assert_relative_eq!(volume(&cube().subtract(&other)), 1.);
     }
 
@@ -193,7 +220,7 @@ mod tests {
     fn touching_in_an_edge() {
         let other = cuboid([1., 1., 0.], [2., 2., 1.]);
         assert_relative_eq!(volume(&cube().add(&other)), 2.);
-        assert_eq!(cube().intersect(&other), None);
+        assert_eq!(cube().intersect(&other), Ok(None));
         assert_relative_eq!(volume(&cube().subtract(&other)), 1.);
     }
 
@@ -202,8 +229,8 @@ mod tests {
         let other = cuboid([5., 0., 0.], [6., 1., 1.]);
         let both = cube().add(&other);
         assert_relative_eq!(volume(&both), 2.);
-        assert_eq!(both.unwrap().faces().len(), 12);
-        assert_eq!(cube().intersect(&other), None);
+        assert_eq!(face_count(&both), 12);
+        assert_eq!(cube().intersect(&other), Ok(None));
         assert_relative_eq!(volume(&cube().subtract(&other)), 1.);
     }
 
@@ -214,18 +241,18 @@ mod tests {
         assert_relative_eq!(volume(&outer.add(&inner)), 8.);
         assert_relative_eq!(volume(&outer.intersect(&inner)), 1.);
         assert_relative_eq!(volume(&inner.intersect(&outer)), 1.);
-        assert_eq!(inner.subtract(&outer), None);
+        assert_eq!(inner.subtract(&outer), Ok(None));
         // the inner cube becomes a void
         let hollow = outer.subtract(&inner);
         assert_relative_eq!(volume(&hollow), 7., max_relative = 1e-14);
-        assert_eq!(hollow.unwrap().faces().len(), 12);
+        assert_eq!(face_count(&hollow), 12);
     }
 
     #[test]
     fn identical() {
         assert_relative_eq!(volume(&cube().add(&cube())), 1.);
         assert_relative_eq!(volume(&cube().intersect(&cube())), 1.);
-        assert_eq!(cube().subtract(&cube()), None);
+        assert_eq!(cube().subtract(&cube()), Ok(None));
     }
 
     #[test]
@@ -246,7 +273,7 @@ mod tests {
         let drill = cuboid([-0.5, -0.5, -2.], [0.5, 0.5, 2.]);
         let drilled = block.subtract(&drill);
         assert_relative_eq!(volume(&drilled), 6.);
-        assert_eq!(drilled.unwrap().faces().len(), 10);
+        assert_eq!(face_count(&drilled), 10);
     }
 
     #[test]
@@ -255,7 +282,7 @@ mod tests {
         let cutter = cuboid([1., -1., -1.], [2., 2., 2.]);
         let pieces = bar.subtract(&cutter);
         assert_relative_eq!(volume(&pieces), 2.);
-        assert_eq!(pieces.unwrap().faces().len(), 12);
+        assert_eq!(face_count(&pieces), 12);
     }
 
     #[test]
@@ -279,13 +306,13 @@ mod tests {
     #[test]
     fn results_can_be_combined_again() {
         let other = cuboid([0.5; 3], [1.5; 3]);
-        let remainder = cube().subtract(&other).unwrap();
+        let remainder = cube().subtract(&other).unwrap().unwrap();
         assert_relative_eq!(volume(&remainder.add(&other)), 1.875);
         assert_relative_eq!(
-            volume(&remainder.add(&other).unwrap().intersect(&cube())),
+            volume(&remainder.add(&other).unwrap().unwrap().intersect(&cube())),
             1.
         );
-        assert_eq!(remainder.intersect(&other), None);
+        assert_eq!(remainder.intersect(&other), Ok(None));
     }
 
     #[test]
@@ -296,9 +323,280 @@ mod tests {
     }
 
     #[test]
-    fn curved_solids_are_not_supported_yet() {
-        let cylinder = Solid::cylinder(1.m(), 1.m()).unwrap();
-        assert_eq!(cube().add(&cylinder), None);
-        assert_eq!(cylinder.intersect(&cube()), None);
+    fn round_hole_through_a_block() {
+        let drilled = block().subtract(&cylinder(0.5, -2., 2.));
+        assert_relative_eq!(volume(&drilled), 8. - PI / 2., max_relative = 1e-12);
+        assert_eq!(face_count(&drilled), 8);
+        assert_abs_diff_eq!(center(&drilled), point!(0, 0, 0), epsilon = 1e-12);
+    }
+
+    #[test]
+    fn round_pocket_flush_with_a_face() {
+        let pocket = block().subtract(&cylinder(0.5, 0., 1.));
+        assert_relative_eq!(volume(&pocket), 8. - PI / 4., max_relative = 1e-12);
+        let deeper = block().subtract(&cylinder(0.5, 0., 3.));
+        assert_relative_eq!(volume(&deeper), 8. - PI / 4., max_relative = 1e-12);
+        assert_abs_diff_eq!(center(&pocket), center(&deeper), epsilon = 1e-12);
+    }
+
+    #[test]
+    fn stud_on_a_block() {
+        let stud = cylinder(0.5, 1., 2.);
+        assert_relative_eq!(
+            volume(&block().add(&stud)),
+            8. + PI / 4.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&stud.add(&block())),
+            8. + PI / 4.,
+            max_relative = 1e-12
+        );
+        assert_eq!(block().intersect(&stud), Ok(None));
+        // partly sunk into the block
+        let sunk = cylinder(0.5, 0., 2.);
+        assert_relative_eq!(
+            volume(&block().add(&sunk)),
+            8. + PI / 4.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&block().intersect(&sunk)),
+            PI / 4.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&sunk.subtract(&block())),
+            PI / 4.,
+            max_relative = 1e-12
+        );
+    }
+
+    #[test]
+    fn cylinder_that_touches_the_sides_of_a_block() {
+        let fitting = cylinder(1., -1., 1.);
+        assert_relative_eq!(
+            volume(&block().subtract(&fitting)),
+            8. - 2. * PI,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&block().intersect(&fitting)),
+            2. * PI,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(volume(&block().add(&fitting)), 8., max_relative = 1e-12);
+        assert_eq!(fitting.subtract(&block()), Ok(None));
+    }
+
+    #[test]
+    fn cylinders_around_the_same_axis() {
+        let (wide, narrow) = (cylinder(1., -1., 1.), cylinder(0.5, -1., 1.));
+        let tube = wide.subtract(&narrow);
+        assert_relative_eq!(volume(&tube), 1.5 * PI, max_relative = 1e-12);
+        assert_eq!(face_count(&tube), 6);
+        assert_relative_eq!(volume(&wide.add(&narrow)), 2. * PI, max_relative = 1e-12);
+        assert_relative_eq!(
+            volume(&wide.intersect(&narrow)),
+            0.5 * PI,
+            max_relative = 1e-12
+        );
+        assert_eq!(narrow.subtract(&wide), Ok(None));
+        // the tube can be filled again
+        let filled = tube.unwrap().unwrap().add(&narrow);
+        assert_relative_eq!(volume(&filled), 2. * PI, max_relative = 1e-12);
+
+        // cylinders of the same width that overlap along their axis
+        let higher = cylinder(1., 0., 3.);
+        assert_relative_eq!(volume(&wide.add(&higher)), 4. * PI, max_relative = 1e-12);
+        assert_relative_eq!(volume(&wide.intersect(&higher)), PI, max_relative = 1e-12);
+        assert_relative_eq!(volume(&wide.subtract(&higher)), PI, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn cylinders_side_by_side() {
+        let (left, right) = (cylinder(1., -1., 1.), cylinder(1., -1., 1.));
+        let right = right.translated(point!(1.m(), 0.m(), 0.m()));
+        // two circles that pass through the center of each other
+        let shared = 2. * PI / 3. - f64::sqrt(3.) / 2.;
+        assert_relative_eq!(
+            volume(&left.intersect(&right)),
+            2. * shared,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&left.add(&right)),
+            2. * (2. * PI - shared),
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&left.subtract(&right)),
+            2. * (PI - shared),
+            max_relative = 1e-12
+        );
+    }
+
+    #[test]
+    fn eighth_of_a_sphere() {
+        let eighth = sphere(1., 0.).intersect(&cuboid([0.; 3], [2.; 3]));
+        assert_relative_eq!(volume(&eighth), PI / 6., max_relative = 1e-12);
+        assert_abs_diff_eq!(
+            center(&eighth),
+            point!(0.375.m(), 0.375.m(), 0.375.m()),
+            epsilon = 1e-12
+        );
+        assert_eq!(face_count(&eighth), 4);
+        let rest = sphere(1., 0.).subtract(&cuboid([0.; 3], [2.; 3]));
+        assert_relative_eq!(volume(&rest), 7. * PI / 6., max_relative = 1e-12);
+        let both = cuboid([0.; 3], [2.; 3]).add(&sphere(1., 0.));
+        assert_relative_eq!(volume(&both), 8. + 7. * PI / 6., max_relative = 1e-12);
+    }
+
+    #[test]
+    fn half_of_a_sphere() {
+        // the cut does not follow the edge between the halves the sphere is made of
+        let half = sphere(1., 0.).intersect(&cuboid([0., -2., -2.], [2., 2., 2.]));
+        assert_relative_eq!(volume(&half), 2. * PI / 3., max_relative = 1e-12);
+        assert_abs_diff_eq!(
+            center(&half),
+            point!(0.375.m(), 0.m(), 0.m()),
+            epsilon = 1e-12
+        );
+        let upper = sphere(1., 0.).intersect(&cuboid([-2., -2., 0.], [2., 2., 2.]));
+        assert_relative_eq!(volume(&upper), 2. * PI / 3., max_relative = 1e-12);
+        assert_abs_diff_eq!(
+            center(&upper),
+            point!(0.m(), 0.m(), 0.375.m()),
+            epsilon = 1e-12
+        );
+    }
+
+    #[test]
+    fn overlapping_spheres() {
+        let (left, right) = (sphere(1., 0.), sphere(1., 1.));
+        let lens = left.intersect(&right);
+        assert_relative_eq!(volume(&lens), 5. * PI / 12., max_relative = 1e-12);
+        assert_abs_diff_eq!(
+            center(&lens),
+            point!(0.5.m(), 0.m(), 0.m()),
+            epsilon = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&left.add(&right)),
+            9. * PI / 4.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&left.subtract(&right)),
+            11. * PI / 12.,
+            max_relative = 1e-12
+        );
+    }
+
+    #[test]
+    fn sphere_inside_a_block() {
+        let ball = sphere(0.5, 0.);
+        assert_relative_eq!(
+            volume(&block().intersect(&ball)),
+            PI / 6.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&ball.intersect(&block())),
+            PI / 6.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(volume(&block().add(&ball)), 8., max_relative = 1e-12);
+        assert_eq!(ball.subtract(&block()), Ok(None));
+        let hollow = block().subtract(&ball);
+        assert_relative_eq!(volume(&hollow), 8. - PI / 6., max_relative = 1e-12);
+        assert_eq!(face_count(&hollow), 8);
+        // a sphere that touches all sides of the block
+        let fitting = sphere(1., 0.);
+        assert_relative_eq!(
+            volume(&block().subtract(&fitting)),
+            8. - 4. * PI / 3.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(
+            volume(&fitting.intersect(&block())),
+            4. * PI / 3.,
+            max_relative = 1e-12
+        );
+    }
+
+    #[test]
+    fn identical_round_solids() {
+        for solid in [sphere(1., 0.), cylinder(1., -1., 1.)] {
+            let size = solid.volume().get::<cubic_meter>();
+            assert_relative_eq!(volume(&solid.add(&solid)), size, max_relative = 1e-12);
+            assert_relative_eq!(volume(&solid.intersect(&solid)), size, max_relative = 1e-12);
+            assert_eq!(solid.subtract(&solid), Ok(None));
+        }
+    }
+
+    #[test]
+    fn disjoint_round_solids() {
+        let (left, right) = (sphere(1., 0.), sphere(1., 5.));
+        assert_relative_eq!(
+            volume(&left.add(&right)),
+            8. * PI / 3.,
+            max_relative = 1e-12
+        );
+        assert_eq!(left.intersect(&right), Ok(None));
+        assert_relative_eq!(
+            volume(&left.subtract(&right)),
+            4. * PI / 3.,
+            max_relative = 1e-12
+        );
+    }
+
+    #[test]
+    fn sphere_around_a_cylinder() {
+        // the sphere closes the cylinder with a round cap on both ends
+        let capped = cylinder(1., -3., 3.).intersect(&sphere(2., 0.));
+        let expected = 4. * PI / 3. * (8. - 3. * f64::sqrt(3.));
+        assert_relative_eq!(volume(&capped), expected, max_relative = 1e-12);
+        assert_eq!(face_count(&capped), 4);
+        let ring = sphere(2., 0.).subtract(&cylinder(1., -3., 3.));
+        assert_relative_eq!(
+            volume(&ring),
+            32. * PI / 3. - expected,
+            max_relative = 1e-12
+        );
+    }
+
+    #[test]
+    fn round_results_can_be_combined_again() {
+        let drilled = block().subtract(&cylinder(0.5, -2., 2.)).unwrap().unwrap();
+        let halved = drilled.intersect(&cuboid([0., -2., -2.], [2., 2., 2.]));
+        assert_relative_eq!(volume(&halved), 4. - PI / 4., max_relative = 1e-12);
+        let plugged = drilled.add(&cylinder(0.5, -1., 1.));
+        assert_relative_eq!(volume(&plugged), 8., max_relative = 1e-12);
+        let moved = drilled
+            .rotated_around(Axis::<3>::x(), 90.deg())
+            .translated(point!(0.m(), 0.m(), 2.m()));
+        assert_relative_eq!(volume(&drilled.add(&moved)), 16. - PI, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn millimeter_scale_round_solids() {
+        let plate = cuboid([-0.008, -0.008, 0.], [0.008, 0.008, 0.0096]);
+        let stud = Solid::cylinder(2.4.mm(), 1.6.mm())
+            .unwrap()
+            .translated(point!(4.mm(), 4.mm(), 10.4.mm()));
+        let expected = 0.016 * 0.016 * 0.0096 + PI * 0.0024 * 0.0024 * 0.0016;
+        assert_relative_eq!(volume(&plate.add(&stud)), expected, max_relative = 1e-9);
+    }
+
+    #[test]
+    fn curves_other_than_lines_and_circles_are_not_supported() {
+        let upright = cylinder(1., -2., 2.);
+        let lying = upright.rotated_around(Axis::<3>::x(), 90.deg());
+        assert_eq!(upright.intersect(&lying), Err(Failure::Unsupported));
+        let tilted = block().rotated_around(Axis::<3>::x(), 30.deg());
+        assert_eq!(upright.subtract(&tilted), Err(Failure::Unsupported));
+        let beside = sphere(1., 1.);
+        assert_eq!(upright.add(&beside), Err(Failure::Unsupported));
     }
 }

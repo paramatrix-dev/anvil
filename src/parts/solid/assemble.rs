@@ -1,14 +1,15 @@
 use crate::{Point, core::tolerance::COINCIDENCE, sketches::Region};
 
-use super::{EdgeId, EdgeUse, Solid, SolidEdge, SolidFace, Span, VertexId, chart::Chart};
+use super::{
+    Defect, EdgeId, EdgeUse, FaceId, Solid, SolidEdge, SolidFace, Span, VertexId, chart::Chart,
+};
 
 impl Solid {
     /// Construct a `Solid` from faces, which are given as areas on charts of their surfaces.
     ///
     /// The faces do not have to agree on where their shared edges start and end: edges are
-    /// divided wherever a corner of another face lies on them. `None` is returned if the faces
-    /// do not enclose a volume.
-    pub(crate) fn from_faces(faces: &[(Chart, Region)]) -> Option<Self> {
+    /// divided wherever a corner of another face lies on them.
+    pub(crate) fn from_faces(faces: &[(Chart, Region)]) -> Result<Self, Defect> {
         // every face as its chart and its boundaries, which are closed chains of pieces
         let mut outlines: Vec<(Chart, Vec<Vec<Span>>)> = vec![];
         for (chart, region) in faces {
@@ -22,7 +23,8 @@ impl Solid {
                             .map(|segment| chart.span_of(*segment))
                             .collect::<Option<Vec<Span>>>()
                     })
-                    .collect::<Option<Vec<Vec<Span>>>>()?;
+                    .collect::<Option<Vec<Vec<Span>>>>()
+                    .ok_or(Defect::OpenBoundary(FaceId(outlines.len())))?;
                 outlines.push((*chart, chains));
             }
         }
@@ -51,10 +53,12 @@ impl Solid {
                 let mut boundary = vec![];
                 for span in chain {
                     for piece in between_vertices(*span, &vertices) {
-                        let (start, end) = (
-                            VertexId(vertex_at(piece.start)?),
-                            VertexId(vertex_at(piece.end)?),
-                        );
+                        let (Some(start), Some(end)) =
+                            (vertex_at(piece.start), vertex_at(piece.end))
+                        else {
+                            continue;
+                        };
+                        let (start, end) = (VertexId(start), VertexId(end));
                         if start == end {
                             continue;
                         }
@@ -98,7 +102,7 @@ impl Solid {
                 boundaries,
             });
         }
-        Self::new(vertices, edges, solid_faces).ok()
+        Self::new(vertices, edges, solid_faces)
     }
 }
 
@@ -218,12 +222,15 @@ mod tests {
     fn missing_face() {
         let mut faces = cube_faces();
         faces.pop();
-        assert_eq!(Solid::from_faces(&faces), None);
+        assert!(matches!(
+            Solid::from_faces(&faces),
+            Err(Defect::EdgeNotShared(_))
+        ));
     }
 
     #[test]
     fn no_faces() {
-        assert_eq!(Solid::from_faces(&[]), None);
+        assert_eq!(Solid::from_faces(&[]), Err(Defect::NoFaces));
     }
 
     #[test]

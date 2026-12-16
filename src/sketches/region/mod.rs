@@ -121,6 +121,27 @@ impl Region {
         )
     }
 
+    /// Return a point inside this `Region` that is neither on its boundary nor in a place that
+    /// stands out, like its center.
+    pub(crate) fn unremarkable_point(&self) -> Option<Point<2>> {
+        let is_inside = |point: &Point<2>| {
+            self.segments().all(|segment| !segment.contains(*point)) && self.contains(*point)
+        };
+        let size = self.area().sqrt();
+        let beside_center = [0.3, 0.1, 0.03, 0.01]
+            .into_iter()
+            .map(|share| self.center() + Point::<2>::new([size * 0.31, size * 0.17]) * share);
+        let beside_boundary = self.segments().flat_map(|segment| {
+            let inward = segment
+                .tangent_at(0.37)
+                .map(|direction| direction.perpendicular());
+            [1e-2, 1e-4, 1e-6].into_iter().filter_map(move |share| {
+                Some(segment.point_at(0.37) + inward? * (segment.length() * share))
+            })
+        });
+        beside_center.chain(beside_boundary).find(is_inside)
+    }
+
     /// Return the largest distance of this `Region` from the origin.
     pub(crate) fn extent(&self) -> Length {
         let origin = Point::<2>::origin();
@@ -147,7 +168,7 @@ impl Region {
         winding_number != 0
     }
 
-    fn segments(&self) -> impl Iterator<Item = &Segment> {
+    pub(crate) fn segments(&self) -> impl Iterator<Item = &Segment> {
         self.0.iter().flat_map(|l| l.0.iter())
     }
 

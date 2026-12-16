@@ -45,6 +45,12 @@ impl Region {
         }
     }
 
+    /// Return true if pieces of a boundary can be connected without leaving any piece behind.
+    pub(crate) fn are_closed(pieces: &[Segment]) -> bool {
+        let connected: usize = chain(pieces.to_vec()).iter().map(|l| l.0.len()).sum();
+        connected == pieces.len()
+    }
+
     /// Construct a `Region` from pieces of its boundary like [`Region::from_pieces`], where the
     /// region does not continue beyond a frame that surrounds all pieces.
     ///
@@ -86,7 +92,7 @@ impl Region {
     }
 
     /// Return this `Region` as it appears from the other side of its plane, in coordinates
-    /// whose x- and y-axis are swapped.
+    /// whose x-axis points the other way.
     pub(crate) fn seen_from_behind(&self) -> Self {
         Self(
             self.0

@@ -395,10 +395,10 @@ impl Segment {
         self.mapped(|point| fixed_point + (point - fixed_point) * factor)
     }
 
-    /// Return this segment mirrored at the diagonal between the x- and the y-axis and traversed
-    /// in the opposite direction, so that whatever was on its left stays on its left.
+    /// Return this segment mirrored at the y-axis and traversed in the opposite direction, so
+    /// that whatever was on its left stays on its left.
     pub(crate) fn seen_from_behind(&self) -> Self {
-        let swap = |point: Point<2>| Point::<2>::new([point.y(), point.x()]);
+        let swap = |point: Point<2>| Point::<2>::new([-point.x(), point.y()]);
         match *self {
             Self::Line { start, end } => Self::Line {
                 start: swap(end),
