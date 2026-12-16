@@ -54,6 +54,26 @@ impl Solid {
             Curve::Ellipse { major, .. } => {
                 step_count(major.norm(), self.edge_sweep(edge_use.edge), tolerance)
             }
+            Curve::Crossing(crossing) => {
+                let mut steps =
+                    step_count(crossing.size(), self.edge_sweep(edge_use.edge), tolerance);
+                // the curve bends more than its surfaces in places, so the steps are refined
+                // until the middle of none of them is too far away from the curve
+                let at = |step: f64, steps: usize| {
+                    self.point_on_edge(edge_use.edge, step / steps as f64)
+                };
+                let deviates = |steps: usize| {
+                    (0..steps).any(|step| {
+                        let (start, end) = (at(step as f64, steps), at(step as f64 + 1., steps));
+                        let on_line = start + (end - start) * 0.5;
+                        at(step as f64 + 0.5, steps).distance_to(on_line) > tolerance
+                    })
+                };
+                while steps < 4096 && deviates(steps) {
+                    steps *= 2;
+                }
+                steps
+            }
         };
         let mut points: Vec<Point<3>> = (0..=steps)
             .map(|step| match step {
@@ -497,6 +517,40 @@ mod tests {
             sphere.add(&beside),
             sphere.intersect(&beside),
             block.subtract(&Solid::sphere(0.5.m()).unwrap()),
+        ];
+        for case in cases {
+            let solid = case.unwrap().unwrap();
+            let meshes = solid.tessellate(5.mm());
+            assert!(is_watertight(&meshes));
+            assert_normals_match_triangles(&meshes);
+            let exact = solid.volume().get::<uom::si::volume::cubic_meter>();
+            assert_relative_eq!(enclosed_volume(&meshes), exact, max_relative = 2e-2);
+        }
+    }
+
+    #[test]
+    fn solids_with_crossings_stay_watertight() {
+        let upright = Solid::cylinder(1.m(), 4.m()).unwrap();
+        let lying = |radius: f64, x: f64| {
+            Solid::cylinder(radius.m(), 4.m())
+                .unwrap()
+                .rotated_around(Axis::<3>::x(), 90.deg())
+                .translated(point!(x.m(), 0.m(), 0.m()))
+        };
+        let ball = |radius: f64, x: f64| {
+            Solid::sphere(radius.m())
+                .unwrap()
+                .translated(point!(x.m(), 0.m(), 0.m()))
+        };
+        let cases = [
+            upright.subtract(&lying(0.5, 0.)),
+            upright.intersect(&lying(0.5, 0.25)),
+            upright.add(&lying(1., 0.5)),
+            upright.subtract(&lying(1., 1.5)),
+            upright.subtract(&ball(1., 1.)),
+            upright.add(&ball(1.5, 2.)),
+            ball(2., 0.5).subtract(&upright),
+            ball(2., 0.5).intersect(&upright),
         ];
         for case in cases {
             let solid = case.unwrap().unwrap();

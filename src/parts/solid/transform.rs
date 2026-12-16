@@ -1,6 +1,8 @@
+use core::f64::consts::{PI, TAU};
+
 use crate::{Angle, Axis, Dir, Point, faces::Surface};
 
-use super::{Curve, EdgeUse, Solid, SolidEdge, SolidFace};
+use super::{Curve, EdgeUse, Solid, SolidEdge, SolidFace, crossing::Crossing};
 
 impl Solid {
     /// Return this `Solid` moved by a displacement.
@@ -71,6 +73,9 @@ impl Solid {
                             major: map_displacement(major),
                             minor: map_displacement(minor),
                         },
+                        Curve::Crossing(crossing) => {
+                            Curve::Crossing(moved_crossing(crossing, &map_point, &map_surface))
+                        }
                     },
                     ..*edge
                 })
@@ -102,6 +107,37 @@ impl Solid {
         }
         self
     }
+}
+
+/// Return the crossing between moved surfaces that follows the moved points of a crossing in
+/// the same direction.
+fn moved_crossing(
+    crossing: Crossing,
+    map_point: &impl Fn(Point<3>) -> Point<3>,
+    map_surface: &impl Fn(&Surface) -> Surface,
+) -> Crossing {
+    let Surface::Cylinder { axis, radius } = map_surface(&crossing.cylinder()) else {
+        return crossing;
+    };
+    let moved_at = |position: f64| crossing.point_at(position).map(map_point);
+    for upper in [true, false] {
+        let candidate = Crossing {
+            axis,
+            radius,
+            cutter: map_surface(&crossing.cutter),
+            upper,
+            forward: true,
+        };
+        let position_of = |position: f64| candidate.position_of(moved_at(position)?);
+        if let (Some(before), Some(after)) = (position_of(0.3), position_of(0.31)) {
+            let rises = (after - before + PI).rem_euclid(TAU) - PI > 0.;
+            return Crossing {
+                forward: rises == crossing.forward,
+                ..candidate
+            };
+        }
+    }
+    crossing
 }
 
 #[cfg(test)]

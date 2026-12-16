@@ -66,10 +66,22 @@ impl Solid {
                         let middle = piece.point_at(0.5);
                         let opposite = (0..edges.len()).find(|index| {
                             let edge = edges[*index];
+                            // the same curve may be known in two ways that do not agree on
+                            // where its middle is
+                            let runs_along = || {
+                                Span {
+                                    start: vertices[edge.start.0],
+                                    end: vertices[edge.end.0],
+                                    curve: edge.curve,
+                                }
+                                .position_of(middle)
+                                .is_some()
+                            };
                             edge.start == end
                                 && edge.end == start
                                 && !has_reversed_use[*index]
-                                && middles[*index].distance_to(middle) < COINCIDENCE * 100.
+                                && (middles[*index].distance_to(middle) < COINCIDENCE * 100.
+                                    || runs_along())
                         });
                         boundary.push(match opposite {
                             Some(index) => {

@@ -10,6 +10,7 @@ mod segment;
 
 use core::f64::consts::TAU;
 
+pub(crate) use bent::roots;
 pub(crate) use clip::{Side, Track};
 pub(crate) use segment::{Bend, Segment, Straight};
 use uom::si::{angle::radian, area::square_meter, f64::Area, length::meter};

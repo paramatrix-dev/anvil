@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     Curve, EdgeUse, Segment, Solid, SolidFace, Span, angle_on_ellipse, bow::Bow, cross,
-    triple_product, turned,
+    triple_product,
 };
 
 /// A volume multiplied by a coordinate of its center of mass.
@@ -160,7 +160,7 @@ impl Solid {
                     vec![arc(start, end)]
                 }
             }
-            Curve::Ellipse { .. } => vec![],
+            Curve::Ellipse { .. } | Curve::Crossing(_) => vec![],
         }
     }
 
@@ -175,31 +175,24 @@ impl Solid {
         let along_rule = gauss_legendre(3);
         let mut share = Share::none();
 
-        for edge_use in face.boundaries.iter().flatten() {
-            let normal = match self.edges[edge_use.edge.0].curve {
+        for span in face
+            .boundaries
+            .iter()
+            .flatten()
+            .flat_map(|edge_use| self.spans(*edge_use))
+        {
+            let finest = match span.curve {
                 // straight edges on a cylinder are parallel to its axis and have no strip
                 Curve::Line => continue,
-                Curve::Circle { normal, .. } => normal,
-                // an ellipse around a cylinder turns around the axis at the same rate as its
-                // angle changes
-                Curve::Ellipse { major, minor, .. } => {
-                    let Some(normal) = Curve::ellipse_normal(major, minor) else {
-                        continue;
-                    };
-                    normal
-                }
+                Curve::Circle { .. } | Curve::Ellipse { .. } => PI / 4.,
+                Curve::Crossing(_) => PI / 16.,
             };
-            let turns_with_axis = (normal.dot(axis.direction) > 0.) != edge_use.reversed;
-            let direction = if turns_with_axis { 1. } else { -1. };
-            let sweep = self.edge_sweep(edge_use.edge).get::<radian>();
-            let piece_count = (sweep / (PI / 4.)).ceil().max(1.);
+            let piece_count = (span.sweep().get::<radian>() / finest).ceil().max(1.);
 
             for piece in 0..piece_count as usize {
                 for (position, weight) in &around_rule {
                     let t = (piece as f64 + position) / piece_count;
-                    let turned = sweep * weight / piece_count * direction;
-
-                    let on_edge = self.point_on_edge(edge_use.edge, t) - axis.origin;
+                    let on_edge = span.point_at(t) - axis.origin;
                     let height = on_edge.along(axis.direction);
                     let radial = on_edge - axis.direction * height;
                     let Ok(radial_direction) = radial.direction_from(Point::<3>::origin()) else {
@@ -210,6 +203,11 @@ impl Solid {
                     } else {
                         radial_direction
                     };
+                    // the angle around the axis this part of the edge turns by
+                    let turned: f64 = (triple_product(radial, span.travel_at(t), axis.direction)
+                        / radial.dot(radial))
+                    .into();
+                    let turned = turned * weight / piece_count;
 
                     for (along_position, along_weight) in &along_rule {
                         let point =
@@ -265,20 +263,16 @@ fn share_of_sphere(solid: &Solid, face: &SolidFace, center: Point<3>, radius: Le
         .flatten()
         .flat_map(|u| solid.spans(*u))
     {
-        let Curve::Circle {
-            center: middle,
-            normal,
-        } = span.curve
-        else {
-            continue;
+        let finest = match span.curve {
+            Curve::Crossing(_) => PI / 16.,
+            _ => PI / 4.,
         };
-        let sweep = span.sweep().get::<radian>();
-        let piece_count = (sweep / (PI / 4.)).ceil().max(1.);
+        let piece_count = (span.sweep().get::<radian>() / finest).ceil().max(1.);
         for piece in 0..piece_count as usize {
             for (position, weight) in &rule {
-                let point = span.point_at((piece as f64 + position) / piece_count);
-                let step = turned(normal, point - middle) * (sweep * weight / piece_count);
-                steps.push((point - center, step));
+                let t = (piece as f64 + position) / piece_count;
+                let step = span.travel_at(t) * (weight / piece_count);
+                steps.push((span.point_at(t) - center, step));
             }
         }
     }

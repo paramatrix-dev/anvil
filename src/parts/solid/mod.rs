@@ -14,6 +14,8 @@ mod stl;
 mod tessellate;
 mod transform;
 
+use core::f64::consts::TAU;
+
 use uom::si::{angle::radian, f64::Area};
 
 use crate::{
@@ -21,6 +23,8 @@ use crate::{
     core::tolerance::{COINCIDENCE, NEGLIGIBLE_AREA},
     faces::Surface,
 };
+
+use crossing::Crossing;
 
 /// An area on the map of a surface.
 pub(crate) type Region = crate::sketches::Region<bow::Bow>;
@@ -63,6 +67,10 @@ pub(crate) enum Curve {
         major: Point<3>,
         minor: Point<3>,
     },
+    /// A section of the curve in which a cylinder passes through another cylinder or a sphere,
+    /// in the direction of the crossing. If the edge starts and ends at the same vertex, it is
+    /// the whole curve.
+    Crossing(Crossing),
 }
 impl Curve {
     /// Return the ellipse around a center that passes through the ends of two displacements
@@ -110,7 +118,14 @@ fn as_positive_turn(angle: Angle) -> Angle {
     }
 }
 
-/// A directed piece of a line, circle or ellipse between two different points.
+/// Return an angle in radians as a turn in the positive direction of more than nothing and at
+/// most a full turn.
+fn positive_turn(angle: f64) -> f64 {
+    let turn = angle.rem_euclid(TAU);
+    if turn <= 0. { TAU } else { turn }
+}
+
+/// A directed piece of a line, circle, ellipse or crossing between two different points.
 ///
 /// Pieces of circles run counter-clockwise around the normal of the circle and span less than a
 /// full turn, like pieces of ellipses.
@@ -121,7 +136,17 @@ pub(crate) struct Span {
     pub(crate) curve: Curve,
 }
 impl Span {
-    /// Return the angle this piece turns by, which is zero for lines.
+    /// Return the position along a crossing at which this piece starts and by how much the
+    /// position changes up to its end.
+    fn crossing_range(&self, crossing: &Crossing) -> (f64, f64) {
+        let from = crossing.position_of(self.start).unwrap_or(0.);
+        let to = crossing.position_of(self.end).unwrap_or(0.);
+        let direction = if crossing.forward { 1. } else { -1. };
+        (from, positive_turn((to - from) * direction) * direction)
+    }
+
+    /// Return the angle this piece turns by, which is zero for lines. For crossings, it is the
+    /// change of the position along them.
     pub(crate) fn sweep(&self) -> Angle {
         match self.curve {
             Curve::Line => Angle::new::<radian>(0.),
@@ -142,6 +167,33 @@ impl Span {
                 angle_on_ellipse(center, major, minor, self.end)
                     - angle_on_ellipse(center, major, minor, self.start),
             ),
+            Curve::Crossing(crossing) => {
+                Angle::new::<radian>(self.crossing_range(&crossing).1.abs())
+            }
+        }
+    }
+
+    /// Return how far a point moves along this piece per change of its relative position.
+    pub(crate) fn travel_at(&self, t: f64) -> Point<3> {
+        let sweep = self.sweep().get::<radian>();
+        match self.curve {
+            Curve::Line => self.end - self.start,
+            Curve::Circle { center, normal } => turned(normal, self.point_at(t) - center) * sweep,
+            Curve::Ellipse {
+                center,
+                major,
+                minor,
+            } => {
+                let angle =
+                    angle_on_ellipse(center, major, minor, self.start).get::<radian>() + sweep * t;
+                (minor * angle.cos() - major * angle.sin()) * sweep
+            }
+            Curve::Crossing(crossing) => {
+                let (from, change) = self.crossing_range(&crossing);
+                crossing
+                    .velocity_at(from + change * t)
+                    .map_or(self.end - self.start, |velocity| velocity * sweep)
+            }
         }
     }
 
@@ -159,6 +211,10 @@ impl Span {
             } => {
                 let start = angle_on_ellipse(center, major, minor, self.start);
                 point_on_ellipse(center, major, minor, start + self.sweep() * t)
+            }
+            Curve::Crossing(crossing) => {
+                let (from, change) = self.crossing_range(&crossing);
+                crossing.point_at(from + change * t).unwrap_or(self.start)
             }
         }
     }
@@ -203,6 +259,13 @@ impl Span {
                 let position: f64 = (as_positive_turn(angle - start) / self.sweep()).into();
                 (is_on_ellipse && position < 1.).then_some(position)
             }
+            Curve::Crossing(crossing) => {
+                let (from, change) = self.crossing_range(&crossing);
+                let position =
+                    positive_turn((crossing.position_of(point)? - from) * change.signum())
+                        / change.abs();
+                (position < 1.).then_some(position)
+            }
         }
     }
 
@@ -226,6 +289,7 @@ impl Span {
                     major,
                     minor: minor * -1.,
                 },
+                Curve::Crossing(crossing) => Curve::Crossing(crossing.reversed()),
             },
         }
     }
@@ -360,10 +424,12 @@ impl Solid {
         let edge = self.edges[id.0];
         match edge.curve {
             Curve::Line => Angle::new::<radian>(0.),
-            Curve::Circle { .. } | Curve::Ellipse { .. } if edge.start == edge.end => {
+            Curve::Circle { .. } | Curve::Ellipse { .. } | Curve::Crossing(_)
+                if edge.start == edge.end =>
+            {
                 Angle::FULL_TURN
             }
-            Curve::Ellipse { .. } => Span {
+            Curve::Ellipse { .. } | Curve::Crossing(_) => Span {
                 start: self.vertices[edge.start.0],
                 end: self.vertices[edge.end.0],
                 curve: edge.curve,
@@ -399,6 +465,12 @@ impl Solid {
                 let from = angle_on_ellipse(center, major, minor, start);
                 point_on_ellipse(center, major, minor, from + self.edge_sweep(id) * t)
             }
+            Curve::Crossing(_) => Span {
+                start,
+                end,
+                curve: edge.curve,
+            }
+            .point_at(t),
         }
     }
 
@@ -483,6 +555,11 @@ impl Solid {
                     && major.dot(minor).abs() < major.norm() * COINCIDENCE
                     && is_on_ellipse(*start)
                     && is_on_ellipse(*end)
+                    && (edge.start == edge.end || !start.is_close_to(*end))
+            }
+            Curve::Crossing(crossing) => {
+                crossing.position_of(*start).is_some()
+                    && crossing.position_of(*end).is_some()
                     && (edge.start == edge.end || !start.is_close_to(*end))
             }
         };

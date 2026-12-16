@@ -8,7 +8,7 @@ use uom::si::{
 
 use crate::{Axis, Dir, Length, Point, core::tolerance::COINCIDENCE, faces::Surface};
 
-use super::{Unsupported, chart::Trace};
+use super::{Unsupported, chart::Trace, crossing::Crossing};
 
 /// Directions that differ by a smaller angle in radians are treated as parallel.
 const PARALLEL: f64 = 1e-9;
@@ -290,7 +290,14 @@ fn cylinder_sphere(
         return Ok(vec![]);
     }
     if distance > COINCIDENCE {
-        return Err(Unsupported);
+        let sphere = Surface::Sphere {
+            center,
+            radius: size,
+        };
+        return Ok(Crossing::between(axis, radius, sphere)?
+            .into_iter()
+            .map(Trace::Crossing)
+            .collect());
     }
     if size < radius + COINCIDENCE {
         return Ok(vec![]);
@@ -320,7 +327,20 @@ fn cylinder_cylinder(
             return Ok(vec![]);
         }
         if gap > COINCIDENCE || (radius - other_radius).abs() > COINCIDENCE {
-            return Err(Unsupported);
+            // the thinner cylinder passes through the other one or both dip into each other
+            let (thin, size, wide, other_size) = if radius <= other_radius {
+                (axis, radius, other_axis, other_radius)
+            } else {
+                (other_axis, other_radius, axis, radius)
+            };
+            let cutter = Surface::Cylinder {
+                axis: wide,
+                radius: other_size,
+            };
+            return Ok(Crossing::between(thin, size, cutter)?
+                .into_iter()
+                .map(Trace::Crossing)
+                .collect());
         }
         return crossing_cylinders(axis, radius, other_axis);
     }
@@ -449,6 +469,9 @@ mod tests {
                     to,
                 } => [0., 0.25, 0.5, 0.75, 1.]
                     .map(|share| point_on_ellipse(center, major, minor, from + (to - from) * share))
+                    .to_vec(),
+                Trace::Crossing(crossing) => [-3., -1., 0., 1., 2.5]
+                    .map(|position| crossing.point_at(position).unwrap())
                     .to_vec(),
             };
             for point in points {
@@ -605,8 +628,11 @@ mod tests {
         // far outside and well inside
         assert_on_both(&tube, &sphere(point!(9.m(), 0.m(), 1.m()), 5.), 0);
         assert_on_both(&tube, &sphere(point!(1.m(), 0.m(), 1.m()), 1.), 0);
+        // the cylinder dips into the sphere, passes through it and touches it from inside
+        assert_on_both(&tube, &sphere(point!(3.m(), 0.m(), 1.m()), 1.), 1);
+        assert_on_both(&tube, &sphere(point!(1.m(), 0.m(), 1.m()), 5.), 2);
         assert_eq!(
-            traces(&tube, &sphere(point!(3.m(), 0.m(), 1.m()), 1.)),
+            traces(&tube, &sphere(point!(1.m(), 0.m(), 1.m()), 4.)),
             Err(Unsupported)
         );
     }
@@ -640,21 +666,20 @@ mod tests {
     }
 
     #[test]
-    fn other_crossing_cylinders_are_not_supported_unless_they_are_apart() {
+    fn other_crossing_cylinders() {
         let tube = cylinder(origin(), dir!(0, 0, 1), 1.);
-        assert_eq!(
-            traces(&tube, &cylinder(origin(), dir!(1, 0, 0), 0.5)),
-            Err(Unsupported)
-        );
-        assert_eq!(
-            traces(
-                &tube,
-                &cylinder(point!(0.m(), 0.5.m(), 0.m()), dir!(1, 0, 0), 1.)
-            ),
-            Err(Unsupported)
+        // a thin cylinder passes through and equal ones dip into each other
+        assert_on_both(&tube, &cylinder(origin(), dir!(1, 0, 0), 0.5), 2);
+        assert_on_both(
+            &tube,
+            &cylinder(point!(0.m(), 0.5.m(), 0.m()), dir!(1, 0, 0), 1.),
+            1,
         );
         let far = cylinder(point!(0.m(), 5.m(), 0.m()), dir!(1, 0, 0), 1.);
         assert_eq!(traces(&tube, &far), Ok(vec![]));
+        // the thin cylinder touches the wall of the other one from inside
+        let touching = cylinder(point!(0.m(), 0.5.m(), 0.m()), dir!(1, 0, 0), 0.5);
+        assert_eq!(traces(&tube, &touching), Err(Unsupported));
     }
 
     #[test]

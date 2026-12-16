@@ -5,19 +5,22 @@ use core::f64::consts::PI;
 use uom::si::{angle::radian, f64::Area, length::meter};
 
 use crate::{
-    Angle, Axis, Dir, Edge, Length, Plane, Point, core::tolerance::COINCIDENCE, faces::Surface,
-    sketches::Bend,
+    Angle, Axis, Dir, Edge, Length, Plane, Point,
+    core::tolerance::COINCIDENCE,
+    faces::Surface,
+    sketches::{Bend, roots},
 };
 
 use super::{
     Curve, Region, Segment, Solid, SolidFace, Span, Track, angle_on_ellipse,
     bow::Bow,
     cross,
+    crossing::Crossing,
     measure::{flat_ellipse, perpendicular_directions},
     point_on_ellipse, turned,
 };
 
-/// A directed line or circle in space without ends.
+/// A directed line, circle, ellipse or crossing in space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Trace {
     Line {
@@ -39,6 +42,8 @@ pub(crate) enum Trace {
         from: Angle,
         to: Angle,
     },
+    /// The whole curve in which a cylinder passes through another cylinder or a sphere.
+    Crossing(Crossing),
 }
 impl Trace {
     pub(crate) fn reversed(&self) -> Self {
@@ -69,6 +74,7 @@ impl Trace {
                 from: -to,
                 to: -from,
             },
+            Self::Crossing(crossing) => Self::Crossing(crossing.reversed()),
         }
     }
 
@@ -86,11 +92,26 @@ impl Trace {
                 major,
                 minor,
             },
+            Self::Crossing(crossing) => Curve::Crossing(crossing),
         }
     }
 
-    /// Return the pieces of an ellipse between its ends, each of which is at most half of it.
+    /// Return the pieces of an ellipse or crossing between its ends, each of which is at most
+    /// half of it.
     fn halves(&self) -> Vec<Span> {
+        if let Self::Crossing(crossing) = *self {
+            let direction = if crossing.forward { 1. } else { -1. };
+            return [(-PI, 0.), (0., PI)]
+                .into_iter()
+                .filter_map(|(start, end)| {
+                    Some(Span {
+                        start: crossing.point_at(start * direction)?,
+                        end: crossing.point_at(end * direction)?,
+                        curve: self.curve(),
+                    })
+                })
+                .collect();
+        }
         let Self::Ellipse {
             center,
             major,
@@ -135,6 +156,7 @@ impl Trace {
                 from,
                 to,
             } => Some(point_on_ellipse(center, major, minor, (from + to) / 2.)),
+            Self::Crossing(crossing) => crossing.point_at(0.5),
         }
     }
 
@@ -156,6 +178,10 @@ impl Trace {
                     .direction_from(Point::<3>::origin())
                     .ok()
             }
+            Self::Crossing(crossing) => crossing
+                .velocity_at(crossing.position_of(point)?)?
+                .direction_from(Point::<3>::origin())
+                .ok(),
         }
     }
 }
@@ -345,7 +371,7 @@ impl Chart {
     /// An ellipse that crosses the line where the map of a cylinder is cut open is divided
     /// there.
     pub(crate) fn tracks_of(&self, trace: Trace) -> Option<Vec<Track>> {
-        if let Trace::Ellipse { .. } = trace {
+        if let Trace::Ellipse { .. } | Trace::Crossing(_) = trace {
             let tracks: Vec<Track> = trace
                 .halves()
                 .into_iter()
@@ -355,14 +381,17 @@ impl Chart {
                     _ => None,
                 })
                 .collect();
-            return (!tracks.is_empty()).then_some(tracks);
+            // a crossing may lie beyond the ends of the map of one of its surfaces as a whole
+            let may_be_hidden =
+                matches!(trace, Trace::Crossing(_)) && !matches!(self, Self::Plane(_));
+            return (may_be_hidden || !tracks.is_empty()).then_some(tracks);
         }
         self.track_of(trace).map(|track| vec![track])
     }
 
     fn track_of(&self, trace: Trace) -> Option<Track> {
         match (*self, trace) {
-            (_, Trace::Ellipse { .. }) => None,
+            (_, Trace::Ellipse { .. } | Trace::Crossing(_)) => None,
             (Self::Plane(plane), Trace::Line { through, direction }) => Some(Track::Line {
                 through: through.to_2d(plane),
                 direction: Dir::<2>::try_from([direction.dot(plane.x()), direction.dot(plane.y())])
@@ -586,6 +615,8 @@ impl Chart {
                     .collect()
             }
             (Self::Sphere { .. }, Curve::Ellipse { .. }) => vec![],
+            (Self::Plane(_), Curve::Crossing(_)) => vec![],
+            (_, Curve::Crossing(crossing)) => self.crossing_segments(span, crossing),
             (Self::Sphere { .. }, Curve::Line) => vec![],
             (Self::Sphere { .. }, Curve::Circle { .. }) => self
                 .within_reach(span)
@@ -599,6 +630,119 @@ impl Chart {
                 })
                 .collect(),
         }
+    }
+
+    /// Return a piece of a crossing on one of its surfaces as it appears on the map of the
+    /// surface, without what lies beyond the ends of the map.
+    fn crossing_segments(&self, span: Span, crossing: Crossing) -> Vec<Segment> {
+        let Some(from) = crossing.position_of(span.start) else {
+            return vec![];
+        };
+        let direction = if crossing.forward { 1. } else { -1. };
+        let to = from + span.sweep().get::<radian>() * direction;
+        let point_at = |position: f64| crossing.point_at(position).unwrap_or(span.start);
+
+        // how far the curve is beyond the end of the map, which also is zero in the middle of
+        // the map of a cylinder
+        let beyond = |position: f64| match *self {
+            Self::Plane(_) => -1.,
+            Self::Cylinder { axis, beside, .. } => {
+                (point_at(position) - axis.origin).along(beside).value
+            }
+            Self::Sphere {
+                center,
+                radius,
+                toward,
+                reach,
+                ..
+            } => {
+                let slope: f64 = (reach / (radius * 2.)).into();
+                let end_height = radius * ((1. - slope * slope) / (1. + slope * slope));
+                (end_height - (point_at(position) - center).along(toward)).value
+            }
+        };
+        let is_in_the_middle = |position: f64| match *self {
+            Self::Cylinder { axis, toward, .. } => {
+                (point_at(position) - axis.origin).along(toward).value > 0.
+            }
+            _ => false,
+        };
+        let mut cuts: Vec<f64> = roots(beyond, from, to, COINCIDENCE.value)
+            .into_iter()
+            .filter(|position| !is_in_the_middle(*position))
+            .collect();
+        cuts.extend([from, to]);
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+        if to < from {
+            cuts.reverse();
+        }
+
+        let mut pieces = vec![];
+        for pair in cuts.windows(2) {
+            if let Self::Sphere { .. } = *self {
+                // where a piece only touches the end of the map, it is neither inside nor
+                // outside
+                let clearest = [0.25, 0.5, 0.75]
+                    .map(|share| beyond(pair[0] + (pair[1] - pair[0]) * share))
+                    .into_iter()
+                    .max_by(|a, b| a.abs().total_cmp(&b.abs()));
+                if clearest.is_some_and(|beyond| beyond >= 0.) {
+                    continue;
+                }
+            }
+            self.divide_crossing(crossing, pair[0], pair[1], 6, &mut pieces);
+        }
+        pieces
+            .into_iter()
+            .filter(|piece| piece.length() > COINCIDENCE)
+            .collect()
+    }
+
+    /// Add a piece of a crossing between two positions to the pieces on this map, in parts
+    /// that are short enough to be told apart from their copies a full turn around a cylinder.
+    fn divide_crossing(
+        &self,
+        crossing: Crossing,
+        from: f64,
+        to: f64,
+        depth: usize,
+        pieces: &mut Vec<Segment>,
+    ) {
+        let middle = (from + to) / 2.;
+        let flat_at = |position: f64| crossing.point_at(position).map(|point| self.flatten(point));
+        let around = match (*self, flat_at(middle)) {
+            (Self::Cylinder { radius, .. }, Some(flat)) => {
+                let around: f64 = (flat.x() / radius).into();
+                // the angle around the axis the piece turns by
+                let turn: f64 = (0..8)
+                    .filter_map(|step| {
+                        let at = |step: usize| flat_at(from + (to - from) * (step as f64 / 8.));
+                        let change: f64 = ((at(step + 1)?.x() - at(step)?.x()) / radius).into();
+                        Some(((change + PI).rem_euclid(2. * PI) - PI).abs())
+                    })
+                    .sum();
+                if turn > 1.5 && depth > 0 {
+                    self.divide_crossing(crossing, from, middle, depth - 1, pieces);
+                    self.divide_crossing(crossing, middle, to, depth - 1, pieces);
+                    return;
+                }
+                around
+            }
+            _ => 0.,
+        };
+        let bend = Bow::Crossing {
+            crossing,
+            chart: *self,
+            around,
+        };
+        pieces.push(Segment::Bent {
+            start: bend.point_at(from),
+            end: bend.point_at(to),
+            bend,
+            from,
+            to,
+        });
     }
 
     /// Return the parts of a piece of a circle that lie on the map of a sphere.
@@ -721,6 +865,18 @@ impl Chart {
                         * (side * (to - from).signum()),
                 )
             }
+            (
+                Self::Cylinder { .. } | Self::Sphere { .. },
+                Segment::Bent {
+                    bend: Bow::Crossing { crossing, .. },
+                    from,
+                    to,
+                    ..
+                },
+            ) => Curve::Crossing(Crossing {
+                forward: to > from,
+                ..crossing
+            }),
             (_, Segment::Bent { .. }) => return None,
             (Self::Plane(_), Segment::Line { .. }) => Curve::Line,
             (
@@ -958,6 +1114,13 @@ impl Solid {
                     let sweep = span.sweep().get::<radian>();
                     let shift = cross(center - reference, span.end - span.start);
                     [0, 1, 2].map(|i| shift[i] + turn[i] * sweep)
+                }
+                Curve::Crossing(_) => {
+                    let at = |step: usize| span.point_at(step as f64 / 32.) - reference;
+                    (0..32).fold(cross(reference, reference), |sum, step| {
+                        let part = cross(at(step), at(step + 1));
+                        [0, 1, 2].map(|i| sum[i] + part[i])
+                    })
                 }
             };
             total = [0, 1, 2].map(|i| total[i] + part[i] / 2.);

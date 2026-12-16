@@ -1,10 +1,14 @@
 //! The curves next to lines and circles that appear on the maps of surfaces.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
 use crate::{Length, Point, core::tolerance::COINCIDENCE, sketches::Bend};
 
-/// An ellipse as it appears on the map of a surface.
+use super::{chart::Chart, crossing::Crossing};
+
+/// An ellipse or crossing as it appears on the map of a surface.
+// boundaries are copied freely, so the larger variant can not be kept elsewhere
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Bow {
     /// An ellipse on the map of a plane.
@@ -29,6 +33,18 @@ pub(crate) enum Bow {
         /// How far the wave is above its middle a quarter turn after the middle of the map.
         sine: Length,
         mirrored: bool,
+    },
+    /// The curve in which a cylinder passes through another cylinder or a sphere, on the map
+    /// of one of the two surfaces.
+    ///
+    /// The position along it is the one along the crossing.
+    Crossing {
+        crossing: Crossing,
+        chart: Chart,
+        /// On the map of a cylinder, an angle around its axis from the middle of the map in
+        /// the direction of the first coordinate. The curve is followed for up to half a turn
+        /// to both sides of it, which may lead beyond the ends of the map.
+        around: f64,
     },
 }
 impl Bow {
@@ -55,6 +71,24 @@ impl Bend for Bow {
                 radius * (position * Self::side(mirrored)),
                 middle + cosine * position.cos() + sine * position.sin(),
             ]),
+            Self::Crossing {
+                crossing,
+                chart,
+                around,
+            } => {
+                let Some(point) = crossing.point_at(position) else {
+                    return Point::<2>::origin();
+                };
+                let flat = chart.flatten(point);
+                match chart {
+                    Chart::Cylinder { radius, .. } => {
+                        let angle: f64 = (flat.x() / radius).into();
+                        let turn = around + (angle - around + PI).rem_euclid(TAU) - PI;
+                        Point::<2>::new([radius * turn, flat.y()])
+                    }
+                    _ => flat,
+                }
+            }
         }
     }
 
@@ -78,6 +112,16 @@ impl Bend for Bow {
             Self::Wave {
                 radius, mirrored, ..
             } => Some((point.x() / radius).value * Self::side(mirrored)),
+            Self::Crossing {
+                crossing, chart, ..
+            } => {
+                let position = crossing.position_of(chart.lift(point))?;
+                let position = position + ((near - position) / TAU).round() * TAU;
+                // the map of a cylinder shows the same location at both of its ends
+                let is_same_end = !matches!(chart, Chart::Cylinder { .. })
+                    || self.point_at(position).distance_to(point) <= COINCIDENCE * 10.;
+                is_same_end.then_some(position)
+            }
         }
     }
 
@@ -112,6 +156,15 @@ impl Bend for Bow {
                     ((sine * position.cos() - cosine * position.sin()) / radius).into();
                 (point.y() - height) / slope.hypot(1.)
             }
+            Self::Crossing {
+                crossing, chart, ..
+            } => {
+                // the point is on one of the surfaces already, so this is how far it is away
+                // from the other one
+                let on_surface = chart.lift(point);
+                crossing.cylinder().distance_to(on_surface)
+                    + crossing.cutter.distance_to(on_surface)
+            }
         }
     }
 
@@ -139,6 +192,15 @@ impl Bend for Bow {
                 cosine,
                 sine,
                 mirrored: !mirrored,
+            },
+            Self::Crossing {
+                crossing,
+                chart,
+                around,
+            } => Self::Crossing {
+                crossing,
+                chart: chart.seen_from_behind().unwrap_or(chart),
+                around: -around,
             },
         }
     }

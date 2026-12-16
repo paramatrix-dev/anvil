@@ -588,12 +588,136 @@ mod tests {
     }
 
     #[test]
-    fn curves_other_than_lines_circles_and_ellipses_are_not_supported() {
+    fn thin_cylinder_through_a_wide_one() {
         let upright = cylinder(1., -2., 2.);
         let thin = cylinder(0.5, -2., 2.).rotated_around(Axis::<3>::x(), 90.deg());
+        // the integral of the lengths of the lines along the thin cylinder inside the other
+        let shared = 1.520039988172892;
+        assert_relative_eq!(
+            volume(&upright.intersect(&thin)),
+            shared,
+            max_relative = 1e-9
+        );
+        assert_relative_eq!(
+            volume(&thin.intersect(&upright)),
+            shared,
+            max_relative = 1e-9
+        );
+        assert_relative_eq!(
+            volume(&upright.subtract(&thin)),
+            4. * PI - shared,
+            max_relative = 1e-9
+        );
+        assert_relative_eq!(
+            volume(&thin.subtract(&upright)),
+            PI - shared,
+            max_relative = 1e-9
+        );
+        assert_relative_eq!(
+            volume(&upright.add(&thin)),
+            5. * PI - shared,
+            max_relative = 1e-9
+        );
+
+        let beside = thin.translated(point!(0.25.m(), 0.m(), 0.m()));
+        assert_relative_eq!(
+            volume(&upright.intersect(&beside)),
+            1.4640568123157667,
+            max_relative = 1e-9
+        );
+    }
+
+    #[test]
+    fn cylinders_that_dip_into_each_other() {
+        let upright = cylinder(1., -2., 2.);
+        let lying = cylinder(1., -2., 2.).rotated_around(Axis::<3>::x(), 90.deg());
+        for x in [0.5, 1., 1.5] {
+            let beside = lying.translated(point!(x.m(), 0.m(), 0.m()));
+            assert_volumes_add_up(&upright, &beside, "");
+            assert!(volume(&upright.intersect(&beside)) > 0.01);
+        }
+        let tilted = cylinder(0.75, -3., 3.)
+            .rotated_around(Axis::<3>::x(), 60.deg())
+            .translated(point!(0.5.m(), 0.m(), 0.m()));
+        assert_volumes_add_up(&upright, &tilted, "");
+        assert!(volume(&upright.intersect(&tilted)) > 0.01);
+    }
+
+    #[test]
+    fn cylinder_through_a_sphere_beside_its_center() {
+        let ball = sphere(2., 0.5);
+        let rod = cylinder(1., -3., 3.);
+        // the integral of the lengths of the lines along the cylinder inside the sphere
+        let shared = 11.278597393070818;
+        assert_relative_eq!(volume(&ball.intersect(&rod)), shared, max_relative = 1e-9);
+        assert_relative_eq!(volume(&rod.intersect(&ball)), shared, max_relative = 1e-9);
+        assert_relative_eq!(
+            volume(&ball.subtract(&rod)),
+            32. / 3. * PI - shared,
+            max_relative = 1e-9
+        );
+        assert_relative_eq!(
+            volume(&rod.add(&ball)),
+            32. / 3. * PI + 6. * PI - shared,
+            max_relative = 1e-9
+        );
+    }
+
+    #[test]
+    fn cylinder_that_dips_into_a_sphere() {
+        let rod = cylinder(1., -2., 2.);
+        for (radius, x) in [(1., 1.), (0.5, 1.2), (1.5, 2.), (2., 2.5)] {
+            let ball = sphere(radius, x);
+            assert_volumes_add_up(&rod, &ball, "");
+            assert!(volume(&rod.intersect(&ball)) > 0.01);
+        }
+    }
+
+    #[test]
+    fn solids_with_crossings_can_be_combined_again() {
+        let upright = cylinder(1., -2., 2.);
+        let thin = cylinder(0.5, -2., 2.).rotated_around(Axis::<3>::x(), 90.deg());
+        let drilled = upright.subtract(&thin).unwrap().unwrap();
+        // the hole is closed again
+        assert_relative_eq!(
+            volume(&drilled.add(&thin)),
+            5. * PI - 1.520039988172892,
+            max_relative = 1e-9
+        );
+        // half of it is cut away
+        let half = drilled.intersect(&cuboid([-2., 0., -3.], [2., 2., 3.]));
+        assert_relative_eq!(
+            volume(&half),
+            (4. * PI - 1.520039988172892) / 2.,
+            max_relative = 1e-9
+        );
+        // another hole across the first one
+        let across = cylinder(0.25, -2., 2.).rotated_around(Axis::<3>::y(), 90.deg());
+        assert_volumes_add_up(&drilled, &across, "");
+
+        let moved = drilled
+            .rotated_around(Axis::<3>::y(), 30.deg())
+            .translated(point!(1.m(), 2.m(), 3.m()))
+            .scaled(point!(0, 0, 0), -2.);
+        assert_eq!(moved.validate(), Ok(()));
+        assert_relative_eq!(
+            moved.volume().get::<cubic_meter>(),
+            (4. * PI - 1.520039988172892) * 8.,
+            max_relative = 1e-9
+        );
+    }
+
+    #[test]
+    fn surfaces_that_touch_in_a_point_are_not_supported() {
+        let upright = cylinder(1., -2., 2.);
+        // the sphere touches the far side of the cylinder from inside
+        let ball = sphere(2., 1.);
+        assert_eq!(upright.intersect(&ball), Err(Failure::Unsupported));
+        // the thin cylinder touches the wall of the wide one from inside
+        let thin = cylinder(0.5, -2., 2.)
+            .rotated_around(Axis::<3>::x(), 90.deg())
+            .translated(point!(0.5.m(), 0.m(), 0.m()));
         assert_eq!(upright.intersect(&thin), Err(Failure::Unsupported));
-        let beside = sphere(1., 1.);
-        assert_eq!(upright.add(&beside), Err(Failure::Unsupported));
     }
 
     /// A large block whose top is tilted around the y-axis and passes the z-axis at a height.
@@ -719,7 +843,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "takes minutes without optimizations"]
     fn volumes_add_up_for_tilted_solids_in_many_positions() {
         let fixed = [
             ("block", block()),
@@ -889,6 +1012,42 @@ mod tests {
         assert_volumes_add_up(&ball, &block, "");
         let shared = volume(&ball.intersect(&block));
         assert!(shared > 0.05 && shared < 0.5);
+    }
+
+    #[test]
+    fn volumes_add_up_for_crossings_in_many_positions() {
+        let fixed = [
+            ("cylinder", cylinder(1., -1., 1.)),
+            ("sphere", sphere(1., 0.)),
+        ];
+        let moving = [
+            ("thin cylinder", cylinder(0.5, -2., 2.)),
+            ("cylinder", cylinder(0.75, -0.5, 1.5)),
+            ("sphere", sphere(0.6, 0.)),
+        ];
+        let mut supported = 0;
+        for (name, first) in &fixed {
+            for (other_name, second) in &moving {
+                for angle in [30., 90.] {
+                    for x in [0., 0.8] {
+                        for y in [0., 0.4] {
+                            for z in [0., 0.5] {
+                                let moved = second
+                                    .rotated_around(Axis::<3>::x(), angle.deg())
+                                    .translated(point!(x.m(), y.m(), z.m()));
+                                let case =
+                                    format!("{name}, {other_name} by {angle} at {x}, {y}, {z}");
+                                if first.intersect(&moved) != Err(Failure::Unsupported) {
+                                    supported += 1;
+                                }
+                                assert_volumes_add_up(first, &moved, &case);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(supported > 80);
     }
 
     /// Assert that the volumes of the combinations of two solids fit together.

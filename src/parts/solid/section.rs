@@ -257,6 +257,13 @@ impl Solid {
                     let step = span.sweep().get::<radian>() / 16.;
                     slack = slack.max(major.norm() * (2. * (step / 4.).sin()));
                 }
+                Curve::Crossing(_) => {
+                    let at = |step: usize| span.point_at(step as f64 / 16.);
+                    for step in 0..16 {
+                        points.push(at(step));
+                        slack = slack.max(at(step).distance_to(at(step + 1)) / 2.);
+                    }
+                }
             }
         }
         if let Surface::Sphere { center, radius } = face.surface {
