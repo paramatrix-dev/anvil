@@ -42,6 +42,59 @@ pub(crate) enum Curve {
     Circle { center: Point<3>, normal: Dir<3> },
 }
 
+/// A directed piece of a line or circle between two different points.
+///
+/// Pieces of circles run counter-clockwise around the normal of the circle and span less than a
+/// full turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Span {
+    pub(crate) start: Point<3>,
+    pub(crate) end: Point<3>,
+    pub(crate) curve: Curve,
+}
+impl Span {
+    /// Return the angle this piece turns by, which is zero for lines.
+    pub(crate) fn sweep(&self) -> Angle {
+        match self.curve {
+            Curve::Line => Angle::new::<radian>(0.),
+            Curve::Circle { center, normal } => {
+                let (from, to) = (self.start - center, self.end - center);
+                let angle = triple_product(from, to, normal).atan2(from.dot(to));
+                if angle.is_sign_negative() {
+                    angle + Angle::FULL_TURN
+                } else {
+                    angle
+                }
+            }
+        }
+    }
+
+    /// Return the point at a relative position, where 0 is the start and 1 the end.
+    pub(crate) fn point_at(&self, t: f64) -> Point<3> {
+        match self.curve {
+            Curve::Line => self.start + (self.end - self.start) * t,
+            Curve::Circle { center, normal } => self
+                .start
+                .rotated_around(Axis::<3>::new(center, normal), self.sweep() * t),
+        }
+    }
+
+    /// Return the same piece in the opposite direction.
+    pub(crate) fn reversed(&self) -> Self {
+        Self {
+            start: self.end,
+            end: self.start,
+            curve: match self.curve {
+                Curve::Line => Curve::Line,
+                Curve::Circle { center, normal } => Curve::Circle {
+                    center,
+                    normal: normal.reversed(),
+                },
+            },
+        }
+    }
+}
+
 /// A curve between two vertices where exactly two faces of a `Solid` meet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SolidEdge {
@@ -135,6 +188,28 @@ impl Solid {
             (edge.end, edge.start)
         } else {
             (edge.start, edge.end)
+        }
+    }
+
+    /// Return an edge as pieces in the direction of its use, which are two for a full circle.
+    pub(crate) fn spans(&self, edge_use: EdgeUse) -> Vec<Span> {
+        let edge = self.edges[edge_use.edge.0];
+        let span = |start, end| Span {
+            start,
+            end,
+            curve: edge.curve,
+        };
+        let (start, end) = (self.vertices[edge.start.0], self.vertices[edge.end.0]);
+        let forward = if edge.start == edge.end && edge.curve != Curve::Line {
+            let halfway = self.point_on_edge(edge_use.edge, 0.5);
+            vec![span(start, halfway), span(halfway, end)]
+        } else {
+            vec![span(start, end)]
+        };
+        if edge_use.reversed {
+            forward.iter().rev().map(Span::reversed).collect()
+        } else {
+            forward
         }
     }
 
@@ -240,6 +315,25 @@ impl Solid {
             Err(Defect::DegenerateEdge(id))
         }
     }
+}
+
+/// Return the cross product of two displacements.
+fn cross(a: Point<3>, b: Point<3>) -> [Area; 3] {
+    [
+        a.y() * b.z() - a.z() * b.y(),
+        a.z() * b.x() - a.x() * b.z(),
+        a.x() * b.y() - a.y() * b.x(),
+    ]
+}
+
+/// Return the cross product of a direction and a displacement.
+fn turned(direction: Dir<3>, displacement: Point<3>) -> Point<3> {
+    let [x, y, z] = direction.components();
+    Point::<3>::new([
+        displacement.z() * y - displacement.y() * z,
+        displacement.x() * z - displacement.z() * x,
+        displacement.y() * x - displacement.x() * y,
+    ])
 }
 
 /// Return the part of the cross product of two displacements that points in a direction.

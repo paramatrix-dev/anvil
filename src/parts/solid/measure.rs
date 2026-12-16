@@ -16,7 +16,7 @@ use crate::{
     sketches::Segment,
 };
 
-use super::{Curve, EdgeUse, Solid, SolidFace};
+use super::{Curve, EdgeUse, Solid, SolidFace, cross, triple_product, turned};
 
 /// A volume multiplied by a coordinate of its center of mass.
 type Moment = <Volume as Mul<Length>>::Output;
@@ -80,7 +80,7 @@ impl Solid {
             .map(|face| match face.surface {
                 Surface::Plane { origin, normal } => self.share_of_plane(face, origin, normal),
                 Surface::Cylinder { axis, radius } => self.share_of_cylinder(face, axis, radius),
-                Surface::Sphere { center, radius } => share_of_sphere(face, center, radius),
+                Surface::Sphere { center, radius } => share_of_sphere(self, face, center, radius),
             })
             .fold(Share::none(), Share::plus)
     }
@@ -207,17 +207,101 @@ impl Solid {
 }
 
 /// Return the share of a face on a sphere.
-fn share_of_sphere(face: &SolidFace, center: Point<3>, radius: Length) -> Share {
-    if !face.boundaries.is_empty() {
-        // pieces of spheres can not be built yet
+///
+/// The cone between the face and the center of the sphere follows from the area of the face.
+/// The cone between the face and the origin differs from it by the volume between the boundary
+/// of the face, the center and the origin, so integrals along the boundary are sufficient.
+fn share_of_sphere(solid: &Solid, face: &SolidFace, center: Point<3>, radius: Length) -> Share {
+    if face.boundaries.is_empty() {
+        let volume = radius * radius * radius * (4. / 3. * PI);
+        return if face.flipped {
+            Share::of(-volume, center)
+        } else {
+            Share::of(volume, center)
+        };
+    }
+
+    // locations on the boundary relative to the center, each with the step along the boundary
+    // it stands for
+    let rule = gauss_legendre(8);
+    let mut steps: Vec<(Point<3>, Point<3>)> = vec![];
+    for span in face
+        .boundaries
+        .iter()
+        .flatten()
+        .flat_map(|u| solid.spans(*u))
+    {
+        let Curve::Circle {
+            center: middle,
+            normal,
+        } = span.curve
+        else {
+            continue;
+        };
+        let sweep = span.sweep().get::<radian>();
+        let piece_count = (sweep / (PI / 4.)).ceil().max(1.);
+        for piece in 0..piece_count as usize {
+            for (position, weight) in &rule {
+                let point = span.point_at((piece as f64 + position) / piece_count);
+                let step = turned(normal, point - middle) * (sweep * weight / piece_count);
+                steps.push((point - center, step));
+            }
+        }
+    }
+
+    let no_area = Area::new::<square_meter>(0.);
+    // the sum of the outward normals over the face
+    let leaning = steps.iter().fold([no_area; 3], |sum, (offset, step)| {
+        let part = cross(*offset, *step);
+        [0, 1, 2].map(|i| sum[i] + part[i] / 2.)
+    });
+    let Ok(toward) = Dir::<3>::try_from(leaning.map(|component| component.value)) else {
         return Share::none();
-    }
-    let volume = radius * radius * radius * (4. / 3. * PI);
-    if face.flipped {
-        Share::of(-volume, center)
+    };
+    // the middle of the face, which is as far away as possible from the location on the sphere
+    // where the integral of the area is not defined
+    let toward = if face.flipped {
+        toward.reversed()
     } else {
-        Share::of(volume, center)
+        toward
+    };
+    // negative if the normals of the sphere point into the solid
+    let area = steps.iter().fold(no_area, |sum, (offset, step)| {
+        let closeness: f64 = (offset.along(toward) / radius).into();
+        sum + triple_product(toward * radius, *offset, direction_of(*step)) * step.norm()
+            / (radius * (1. + closeness))
+    });
+
+    let dot = |a: Point<3>, b: [Area; 3]| a.x() * b[0] + a.y() * b[1] + a.z() * b[2];
+    let center_offset = center - Point::<3>::origin();
+    let tilt = dot(center_offset, leaning);
+    let volume = (radius * area + tilt) / 3.;
+
+    let zero = volume * Length::new::<meter>(0.);
+    let boundary_moment = steps.iter().fold([zero; 3], |sum, (offset, step)| {
+        let part = dot(center_offset, cross(*offset, *step));
+        [
+            sum[0] + offset.x() * part,
+            sum[1] + offset.y() * part,
+            sum[2] + offset.z() * part,
+        ]
+    });
+    let coordinates = [center.x(), center.y(), center.z()];
+    Share {
+        volume,
+        moment: [0, 1, 2].map(|i| {
+            coordinates[i] * (radius * area / 3. + tilt / 4.)
+                + radius * radius * leaning[i] / 4.
+                + boundary_moment[i] / 12.
+        }),
     }
+}
+
+/// Return the direction of a displacement or an arbitrary direction if it has no length.
+fn direction_of(displacement: Point<3>) -> Dir<3> {
+    displacement
+        .direction_from(Point::<3>::origin())
+        .unwrap_or(Axis::<3>::z().direction)
 }
 
 /// Return two directions that are perpendicular to a direction and to each other, so that the
@@ -248,6 +332,7 @@ mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
     use uom::si::volume::cubic_meter;
 
+    use super::super::{EdgeId, SolidEdge, VertexId};
     use super::*;
     use crate::{Axis, IntoAngle, IntoLength, dir, point};
 
@@ -257,6 +342,84 @@ mod tests {
 
     fn cuboid() -> Solid {
         Solid::cuboid(point!(1.m(), 1.m(), 1.m()), 1.m(), 2.m(), 3.m()).unwrap()
+    }
+
+    /// The half of a sphere around the origin that lies above the xy-plane.
+    pub(in crate::parts::solid) fn dome(radius: f64) -> Solid {
+        let center = Point::<3>::origin();
+        let arc = |start, end| SolidEdge {
+            start: VertexId(start),
+            end: VertexId(end),
+            curve: Curve::Circle {
+                center,
+                normal: dir!(0, 0, 1),
+            },
+        };
+        let edge_use = |edge, reversed| EdgeUse {
+            edge: EdgeId(edge),
+            reversed,
+        };
+        Solid::new(
+            vec![
+                point!(radius.m(), 0.m(), 0.m()),
+                point!(-radius.m(), 0.m(), 0.m()),
+            ],
+            vec![arc(0, 1), arc(1, 0)],
+            vec![
+                SolidFace {
+                    surface: Surface::Sphere {
+                        center,
+                        radius: radius.m(),
+                    },
+                    flipped: false,
+                    boundaries: vec![vec![edge_use(0, false), edge_use(1, false)]],
+                },
+                SolidFace {
+                    surface: Surface::Plane {
+                        origin: center,
+                        normal: dir!(0, 0, -1),
+                    },
+                    flipped: false,
+                    boundaries: vec![vec![edge_use(1, true), edge_use(0, true)]],
+                },
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn volume_and_center_of_half_a_sphere() {
+        let dome = dome(2.);
+        assert_relative_eq!(volume(&dome), 2. / 3. * PI * 8., max_relative = 1e-12);
+        assert_abs_diff_eq!(
+            dome.center(),
+            point!(0.m(), 0.m(), 0.75.m()),
+            epsilon = 1e-12
+        );
+    }
+
+    #[test]
+    fn half_a_sphere_away_from_the_origin() {
+        let dome = dome(2.)
+            .rotated_around(Axis::<3>::x(), 90.deg())
+            .translated(point!(3.m(), -4.m(), 5.m()));
+        assert_relative_eq!(volume(&dome), 2. / 3. * PI * 8., max_relative = 1e-12);
+        assert_abs_diff_eq!(
+            dome.center(),
+            point!(3.m(), -4.75.m(), 5.m()),
+            epsilon = 1e-11
+        );
+    }
+
+    #[test]
+    fn mirrored_half_of_a_sphere() {
+        let dome = dome(1.).scaled(point!(0.m(), 0.m(), 1.m()), -1.);
+        assert_relative_eq!(volume(&dome), 2. / 3. * PI, max_relative = 1e-12);
+        assert_abs_diff_eq!(
+            dome.center(),
+            point!(0.m(), 0.m(), 1.625.m()),
+            epsilon = 1e-12
+        );
     }
 
     #[test]
