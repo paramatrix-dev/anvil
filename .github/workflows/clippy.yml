@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+env:
+  # CMake 4 refuses to configure the bundled OpenCascade sources without this
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
 jobs:
   clippy:
     runs-on: ubuntu-latest
