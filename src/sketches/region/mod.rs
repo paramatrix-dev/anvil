@@ -9,7 +9,7 @@ mod segment;
 
 use core::f64::consts::TAU;
 
-pub(crate) use clip::Side;
+pub(crate) use clip::{Side, Track};
 pub(crate) use segment::Segment;
 use uom::si::{angle::radian, area::square_meter, f64::Area};
 
@@ -122,7 +122,7 @@ impl Region {
     }
 
     /// Return true if a point that does not lie on the boundary is inside this `Region`.
-    fn contains(&self, point: Point<2>) -> bool {
+    pub(crate) fn contains(&self, point: Point<2>) -> bool {
         let winding_number: i32 = self.0.iter().map(|l| l.winding_number(point)).sum();
         winding_number != 0
     }

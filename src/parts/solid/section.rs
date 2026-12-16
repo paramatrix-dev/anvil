@@ -1,7 +1,7 @@
 use crate::{
     Dir, Plane, Point,
     faces::Surface,
-    sketches::{Region, Segment, Side},
+    sketches::{Region, Segment, Side, Track},
 };
 
 use super::{Solid, SolidFace, measure::perpendicular_directions};
@@ -56,11 +56,11 @@ impl Solid {
                     return vec![];
                 };
                 region
-                    .clip_line(through, direction, side)
+                    .clip(Track::Line { through, direction }, side)
                     .into_iter()
-                    .map(|(start, end)| Segment::Line {
-                        start: start.to_3d(face_plane).to_2d(plane),
-                        end: end.to_3d(face_plane).to_2d(plane),
+                    .map(|piece| Segment::Line {
+                        start: piece.start().to_3d(face_plane).to_2d(plane),
+                        end: piece.end().to_3d(face_plane).to_2d(plane),
                     })
                     .collect()
             })

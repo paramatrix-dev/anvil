@@ -14,6 +14,21 @@ pub(crate) enum Side {
     Right,
 }
 
+/// A directed line or circle without ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)] // circles are only needed once parts are built on the native solid
+pub(crate) enum Track {
+    Line {
+        through: Point<2>,
+        direction: Dir<2>,
+    },
+    Circle {
+        center: Point<2>,
+        radius: Length,
+        counter_clockwise: bool,
+    },
+}
+
 impl Region {
     /// Construct a `Region` from pieces of its boundary in any order, which have the region on
     /// their left.
@@ -58,12 +73,67 @@ impl Region {
         )
     }
 
+    /// Return the pieces of a line or circle that are inside this `Region`, in its direction.
+    ///
+    /// Where the track runs along the boundary, it only counts as inside if the region is on the
+    /// given side of the track. Pieces are not joined and a full circle results in at least two.
+    pub(crate) fn clip(&self, track: Track, side: Side) -> Vec<Segment> {
+        match track {
+            Track::Line { through, direction } => self
+                .clip_line(through, direction, side)
+                .into_iter()
+                .map(|(start, end)| Segment::Line { start, end })
+                .collect(),
+            Track::Circle {
+                center,
+                radius,
+                counter_clockwise,
+            } => {
+                let start = center + Point::<2>::new([radius, 0.m()]);
+                let halfway = center - Point::<2>::new([radius, 0.m()]);
+                let arc = |start, end| Segment::Arc {
+                    start,
+                    end,
+                    center,
+                    counter_clockwise,
+                };
+                let halves = [arc(start, halfway), arc(halfway, start)];
+                let is_on_circle =
+                    |point: &Point<2>| (point.distance_to(center) - radius).abs() < COINCIDENCE;
+
+                let cuts: Vec<Point<2>> = self
+                    .segments()
+                    .flat_map(|segment| {
+                        let mut points = halves[0].intersection_candidates(segment);
+                        points.retain(|point| segment.contains(*point));
+                        // segments along the circle meet it at their ends
+                        points.extend(
+                            [segment.start(), segment.end()]
+                                .into_iter()
+                                .filter(is_on_circle),
+                        );
+                        points
+                    })
+                    .collect();
+                halves
+                    .iter()
+                    .flat_map(|half| half.split_at(&cuts))
+                    .filter(|piece| {
+                        piece.tangent_at(0.5).is_some_and(|direction| {
+                            self.contains_beside(piece.midpoint(), direction, side)
+                        })
+                    })
+                    .collect()
+            }
+        }
+    }
+
     /// Return the pieces of an infinite line that are inside this `Region`, in the direction of
     /// the line.
     ///
     /// Where the line runs along the boundary, it only counts as inside if the region is on the
     /// given side of the line. Pieces are not joined where the line meets the boundary.
-    pub(crate) fn clip_line(
+    fn clip_line(
         &self,
         through: Point<2>,
         direction: Dir<2>,
@@ -128,7 +198,9 @@ impl Region {
 mod tests {
     use approx::assert_relative_eq;
 
-    use super::super::tests::{area, rectangle};
+    use core::f64::consts::{PI, TAU};
+
+    use super::super::tests::{area, circle, rectangle};
     use super::*;
     use crate::{IntoLength, dir, point};
 
@@ -283,5 +355,71 @@ mod tests {
             frame.clip_line(p(0., 1.), dir!(1, 0), Side::Left),
             vec![(p(0., 1.), p(1., 1.)), (p(2., 1.), p(3., 1.))]
         );
+    }
+
+    fn swept(pieces: &[Segment]) -> f64 {
+        pieces.iter().map(|piece| piece.sweep().abs().value).sum()
+    }
+
+    fn circle_track(x: f64, radius: f64, counter_clockwise: bool) -> Track {
+        Track::Circle {
+            center: p(x, 0.),
+            radius: radius.m(),
+            counter_clockwise,
+        }
+    }
+
+    #[test]
+    fn clip_circle_that_crosses_the_boundary() {
+        let pieces = rectangle(0., -2., 2., 2.).clip(circle_track(0., 1., true), Side::Left);
+        assert_relative_eq!(swept(&pieces), PI);
+        for piece in pieces {
+            assert!(piece.midpoint().x() > 0.m());
+            assert!(matches!(
+                piece,
+                Segment::Arc {
+                    counter_clockwise: true,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn clip_circle_inside_results_in_more_than_one_piece() {
+        let pieces = rectangle(-2., -2., 2., 2.).clip(circle_track(0., 1., false), Side::Right);
+        assert!(pieces.len() >= 2);
+        assert_relative_eq!(swept(&pieces), TAU);
+    }
+
+    #[test]
+    fn clip_circle_outside() {
+        let pieces = rectangle(-2., -2., 2., 2.).clip(circle_track(5., 1., true), Side::Left);
+        assert_eq!(pieces, vec![]);
+    }
+
+    #[test]
+    fn clip_circle_along_the_boundary_depends_on_the_side() {
+        let disc = circle(0., 0., 1.);
+        assert_relative_eq!(
+            swept(&disc.clip(circle_track(0., 1., true), Side::Left)),
+            TAU
+        );
+        assert_eq!(disc.clip(circle_track(0., 1., true), Side::Right), vec![]);
+        assert_eq!(disc.clip(circle_track(0., 1., false), Side::Left), vec![]);
+        assert_relative_eq!(
+            swept(&disc.clip(circle_track(0., 1., false), Side::Right)),
+            TAU
+        );
+    }
+
+    #[test]
+    fn clip_line_as_track_results_in_segments() {
+        let track = Track::Line {
+            through: p(-5., 1.),
+            direction: dir!(1, 0),
+        };
+        let pieces = rectangle(0., 0., 2., 2.).clip(track, Side::Left);
+        assert_eq!(pieces, vec![line(0., 1., 2., 1.)]);
     }
 }
