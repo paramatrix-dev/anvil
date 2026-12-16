@@ -1,9 +1,7 @@
 use std::ops::{Add, Div, Mul, Sub};
 
 use approx::{AbsDiffEq, RelativeEq};
-use cxx::UniquePtr;
 use iter_fixed::IntoIteratorFixed;
-use opencascade_sys::ffi;
 use uom::si::length::meter;
 
 use crate::{Dir, Error, Length, Plane};
@@ -138,21 +136,6 @@ impl Point<3> {
     /// Return the distance of the `Point<3>` to the origin on the z-axis.
     pub fn z(&self) -> Length {
         self.0[2]
-    }
-
-    pub(crate) fn to_occt_point(self) -> UniquePtr<ffi::gp_Pnt> {
-        ffi::new_point(
-            self.x().get::<meter>(),
-            self.y().get::<meter>(),
-            self.z().get::<meter>(),
-        )
-    }
-    pub(crate) fn to_occt_vec(self) -> UniquePtr<ffi::gp_Vec> {
-        ffi::new_vec(
-            self.x().get::<meter>(),
-            self.y().get::<meter>(),
-            self.z().get::<meter>(),
-        )
     }
 }
 

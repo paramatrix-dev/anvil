@@ -1,9 +1,7 @@
 use std::ops::{Add, Mul, Sub};
 
 use approx::{AbsDiffEq, RelativeEq};
-use cxx::UniquePtr;
 use iter_fixed::IntoIteratorFixed;
-use opencascade_sys::ffi;
 use uom::si::angle::radian;
 
 use crate::{Angle, Error, Length, Point};
@@ -137,10 +135,6 @@ impl Dir<3> {
             self.z() * other.x() - self.x() * other.z(),
             self.x() * other.y() - self.y() * other.x(),
         ])
-    }
-
-    pub(crate) fn to_occt_dir(self) -> UniquePtr<ffi::gp_Dir> {
-        ffi::gp_Dir_ctor(self.x(), self.y(), self.z())
     }
 }
 

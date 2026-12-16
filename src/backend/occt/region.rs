@@ -4,7 +4,7 @@ use uom::si::{angle::radian, area::square_meter, f64::Area};
 
 use crate::{Angle, Axis, Edge, Error, IntoLength, Plane, Point};
 
-use super::{Solid, Surface};
+use super::{Solid, Surface, convert};
 
 /// One or more flat areas in 3D space that all lie in the same plane.
 pub(crate) struct Region(UniquePtr<ffi::TopoDS_Shape>);
@@ -23,7 +23,7 @@ impl Region {
     pub(crate) fn from_edges(edges: &[Edge], plane: Plane) -> Option<Self> {
         let occt_edges: Vec<UniquePtr<ffi::TopoDS_Edge>> = edges
             .iter()
-            .filter_map(|edge| edge.to_occt(plane))
+            .filter_map(|edge| edge_to_occt(edge, plane))
             .collect();
         if occt_edges.is_empty() {
             return None;
@@ -62,7 +62,7 @@ impl Region {
         let mut transform = ffi::new_transform();
         transform
             .pin_mut()
-            .set_translation_vec(&vector.to_occt_vec());
+            .set_translation_vec(&convert::vector(vector));
         self.transformed(&transform)
     }
 
@@ -71,7 +71,7 @@ impl Region {
         let mut transform = ffi::new_transform();
         transform
             .pin_mut()
-            .SetRotation(&axis.to_occt_ax1(), angle.get::<radian>());
+            .SetRotation(&convert::axis(axis), angle.get::<radian>());
         self.transformed(&transform)
     }
 
@@ -80,7 +80,7 @@ impl Region {
         let mut transform = ffi::new_transform();
         transform
             .pin_mut()
-            .SetScale(&fixed_point.to_occt_point(), factor);
+            .SetScale(&convert::point(fixed_point), factor);
         self.transformed(&transform)
     }
 
@@ -102,7 +102,7 @@ impl Region {
     /// Return the `Solid` that is created by sweeping this `Region` along a vector.
     pub(crate) fn extrude(&self, vector: Point<3>) -> Option<Solid> {
         let mut make_solid =
-            ffi::BRepPrimAPI_MakePrism_ctor(&self.0, &vector.to_occt_vec(), false, true);
+            ffi::BRepPrimAPI_MakePrism_ctor(&self.0, &convert::vector(vector), false, true);
         Solid::from_occt(make_solid.pin_mut().Shape())
     }
 
@@ -130,6 +130,37 @@ impl Region {
             0 => Err(Error::EmptySketch),
             1 => Ok(surfaces.remove(0)),
             _ => Err(Error::DisjointSketch),
+        }
+    }
+}
+
+fn edge_to_occt(edge: &Edge, plane: Plane) -> Option<UniquePtr<ffi::TopoDS_Edge>> {
+    if edge.len() == 0.m() {
+        return None;
+    }
+    match edge {
+        Edge::Arc(start, mid, end) => {
+            let make_arc = ffi::GC_MakeArcOfCircle_point_point_point(
+                &convert::point(start.to_3d(plane)),
+                &convert::point(mid.to_3d(plane)),
+                &convert::point(end.to_3d(plane)),
+            );
+            Some(ffi::TopoDS_Edge_to_owned(
+                ffi::BRepBuilderAPI_MakeEdge_HandleGeomCurve(
+                    &ffi::new_HandleGeomCurve_from_HandleGeom_TrimmedCurve(
+                        &ffi::GC_MakeArcOfCircle_Value(&make_arc),
+                    ),
+                )
+                .pin_mut()
+                .Edge(),
+            ))
+        }
+        Edge::Line(start, end) => {
+            let mut constructor = ffi::BRepBuilderAPI_MakeEdge_gp_Pnt_gp_Pnt(
+                &convert::point(start.to_3d(plane)),
+                &convert::point(end.to_3d(plane)),
+            );
+            Some(ffi::TopoDS_Edge_to_owned(constructor.pin_mut().Edge()))
         }
     }
 }

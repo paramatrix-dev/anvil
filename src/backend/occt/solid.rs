@@ -6,7 +6,7 @@ use uom::si::{angle::radian, f64::Volume, length::meter, volume::cubic_meter};
 
 use crate::{Angle, Axis, IntoLength, Length, Point};
 
-use super::Surface;
+use super::{Surface, convert};
 
 /// The STEP writer of OpenCascade shares global state, so only one thread may use it at a time.
 static STEP_WRITER_LOCK: Mutex<()> = Mutex::new(());
@@ -28,7 +28,7 @@ impl Solid {
     /// Construct an axis-aligned cuboid from its minimum corner and its positive dimensions.
     pub(crate) fn cuboid(corner: Point<3>, dx: Length, dy: Length, dz: Length) -> Option<Self> {
         let mut make = ffi::BRepPrimAPI_MakeBox_ctor(
-            &corner.to_occt_point(),
+            &convert::point(corner),
             dx.get::<meter>(),
             dy.get::<meter>(),
             dz.get::<meter>(),
@@ -78,7 +78,7 @@ impl Solid {
         let mut transform = ffi::new_transform();
         transform
             .pin_mut()
-            .set_translation_vec(&vector.to_occt_vec());
+            .set_translation_vec(&convert::vector(vector));
         self.transformed(&transform)
     }
 
@@ -87,7 +87,7 @@ impl Solid {
         let mut transform = ffi::new_transform();
         transform
             .pin_mut()
-            .SetRotation(&axis.to_occt_ax1(), angle.get::<radian>());
+            .SetRotation(&convert::axis(axis), angle.get::<radian>());
         self.transformed(&transform)
     }
 
@@ -96,7 +96,7 @@ impl Solid {
         let mut transform = ffi::new_transform();
         transform
             .pin_mut()
-            .SetScale(&fixed_point.to_occt_point(), factor);
+            .SetScale(&convert::point(fixed_point), factor);
         self.transformed(&transform)
     }
 

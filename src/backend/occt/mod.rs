@@ -1,5 +1,6 @@
 //! Backend based on OpenCascade.
 
+mod convert;
 mod region;
 mod solid;
 mod surface;
