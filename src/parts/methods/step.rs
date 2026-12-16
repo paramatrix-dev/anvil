@@ -41,7 +41,10 @@ mod tests {
         assert!(content.starts_with("ISO-10303-21;"));
         assert!(content.trim_end().ends_with("END-ISO-10303-21;"));
         assert!(content.contains("MANIFOLD_SOLID_BREP"));
-        assert_eq!(content.matches("ADVANCED_FACE").count(), 6);
+        // ADVANCED_FACE is a specialization of FACE_SURFACE and kernels may write either
+        let face_count =
+            content.matches("ADVANCED_FACE").count() + content.matches("FACE_SURFACE").count();
+        assert_eq!(face_count, 6);
         assert_eq!(content.matches("VERTEX_POINT").count(), 8);
     }
 
@@ -50,7 +53,8 @@ mod tests {
         content
             .lines()
             .filter(|line| line.contains("CARTESIAN_POINT"))
-            .filter_map(|line| line.split("',(").nth(1))
+            .filter_map(|line| line.split_once("(").map(|(_, arguments)| arguments))
+            .filter_map(|arguments| arguments.split_once("(").map(|(_, rest)| rest))
             .filter_map(|rest| rest.split(')').next())
             .map(|coordinates| coordinates.split(',').collect::<Vec<_>>())
             .filter(|coordinates| coordinates.len() == 3) // skip 2D parameter-space points
