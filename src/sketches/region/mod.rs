@@ -5,15 +5,13 @@
 
 mod boolean;
 mod segment;
-mod vec2;
 
 use core::f64::consts::TAU;
 
-use segment::EPSILON;
 pub(crate) use segment::Segment;
-pub(crate) use vec2::Vec2;
+use uom::si::{angle::radian, area::square_meter, f64::Area};
 
-use crate::Edge;
+use crate::{Angle, Edge, Point, core::tolerance::NEGLIGIBLE_AREA};
 
 /// A closed chain of segments that does not intersect itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,19 +21,15 @@ impl Loop {
         &self.0
     }
 
-    /// Return the enclosed area, which is negative for clockwise loops, and the area multiplied
-    /// with its centroid.
-    fn area_and_moment(&self) -> (f64, Vec2) {
-        self.0
-            .iter()
-            .map(Segment::area_and_moment)
-            .fold((0., Vec2::new(0., 0.)), |(area, moment), (a, m)| {
-                (area + a, moment + m)
-            })
+    /// Return the signed areas this loop consists of, each with its center of mass.
+    fn area_contributions(&self) -> impl Iterator<Item = (Area, Point<2>)> {
+        self.0.iter().flat_map(Segment::area_contributions)
     }
 
-    fn signed_area(&self) -> f64 {
-        self.area_and_moment().0
+    /// Return the enclosed area, which is negative for clockwise loops.
+    fn signed_area(&self) -> Area {
+        self.area_contributions()
+            .fold(Area::new::<square_meter>(0.), |sum, (area, _)| sum + area)
     }
 
     fn reversed(&self) -> Self {
@@ -43,8 +37,12 @@ impl Loop {
     }
 
     /// Return how often this loop winds counter-clockwise around a point that does not lie on it.
-    fn winding_number(&self, point: Vec2) -> i32 {
-        let angle: f64 = self.0.iter().map(|s| s.winding_angle(point)).sum();
+    fn winding_number(&self, point: Point<2>) -> i32 {
+        let angle: f64 = self
+            .0
+            .iter()
+            .map(|s| s.winding_angle(point).get::<radian>())
+            .sum();
         (angle / TAU).round() as i32
     }
 
@@ -93,34 +91,36 @@ impl Region {
 
         let boundary = Loop(segments);
         let area = boundary.signed_area();
-        if area.abs() < EPSILON * EPSILON {
+        if area.abs() < NEGLIGIBLE_AREA {
             None
-        } else if area < 0. {
+        } else if area.is_sign_negative() {
             Some(Self(vec![boundary.reversed()]))
         } else {
             Some(Self(vec![boundary]))
         }
     }
 
-    /// Return the area spanned by this `Region` in square meters.
-    pub(crate) fn area(&self) -> f64 {
-        self.0.iter().map(Loop::signed_area).sum()
+    /// Return the area spanned by this `Region`.
+    pub(crate) fn area(&self) -> Area {
+        self.0.iter().fold(Area::new::<square_meter>(0.), |sum, l| {
+            sum + l.signed_area()
+        })
     }
 
     /// Return the center of mass of this `Region`.
-    pub(crate) fn center(&self) -> Vec2 {
-        let (area, moment) = self
-            .0
-            .iter()
-            .map(Loop::area_and_moment)
-            .fold((0., Vec2::new(0., 0.)), |(area, moment), (a, m)| {
-                (area + a, moment + m)
-            });
-        moment * (1. / area)
+    pub(crate) fn center(&self) -> Point<2> {
+        let total_area = self.area();
+        self.0.iter().flat_map(Loop::area_contributions).fold(
+            Point::<2>::origin(),
+            |center, (area, area_center)| {
+                let share: f64 = (area / total_area).into();
+                center + area_center * share
+            },
+        )
     }
 
     /// Return true if a point that does not lie on the boundary is inside this `Region`.
-    fn contains(&self, point: Vec2) -> bool {
+    fn contains(&self, point: Point<2>) -> bool {
         let winding_number: i32 = self.0.iter().map(|l| l.winding_number(point)).sum();
         winding_number != 0
     }
@@ -130,17 +130,17 @@ impl Region {
     }
 
     /// Return this `Region` moved by a vector.
-    pub(crate) fn translated(&self, vector: Vec2) -> Self {
+    pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
         Self(
             self.0
                 .iter()
-                .map(|l| l.mapped(|s| s.translated(vector)))
+                .map(|l| l.mapped(|s| s.translated(displacement)))
                 .collect(),
         )
     }
 
-    /// Return this `Region` rotated counter-clockwise around a point by an angle in radians.
-    pub(crate) fn rotated(&self, around: Vec2, angle: f64) -> Self {
+    /// Return this `Region` rotated counter-clockwise around a point.
+    pub(crate) fn rotated(&self, around: Point<2>, angle: Angle) -> Self {
         Self(
             self.0
                 .iter()
@@ -151,14 +151,14 @@ impl Region {
 
     /// Return this `Region` scaled by a factor relative to a fixed point or `None` if nothing is
     /// left of it.
-    pub(crate) fn scaled(&self, fixed_point: Vec2, factor: f64) -> Option<Self> {
+    pub(crate) fn scaled(&self, fixed_point: Point<2>, factor: f64) -> Option<Self> {
         let scaled = Self(
             self.0
                 .iter()
                 .map(|l| l.mapped(|s| s.scaled(fixed_point, factor)))
                 .collect(),
         );
-        if scaled.area() < EPSILON * EPSILON {
+        if scaled.area() < NEGLIGIBLE_AREA {
             None
         } else {
             Some(scaled)
@@ -168,8 +168,10 @@ impl Region {
     /// Return the separate areas of this `Region` as pairs of an outer boundary and the
     /// boundaries of the holes inside it.
     pub(crate) fn areas(&self) -> Vec<(Loop, Vec<Loop>)> {
-        let (boundaries, holes): (Vec<&Loop>, Vec<&Loop>) =
-            self.0.iter().partition(|l| l.signed_area() > 0.);
+        let (boundaries, holes): (Vec<&Loop>, Vec<&Loop>) = self
+            .0
+            .iter()
+            .partition(|l| l.signed_area().is_sign_positive());
         let mut areas: Vec<(Loop, Vec<Loop>)> = boundaries
             .iter()
             .map(|boundary| ((*boundary).clone(), vec![]))
@@ -181,7 +183,7 @@ impl Region {
                 .iter()
                 .enumerate()
                 .filter(|(_, boundary)| boundary.winding_number(point_on_hole) != 0)
-                .min_by(|(_, a), (_, b)| a.signed_area().total_cmp(&b.signed_area()));
+                .min_by(|(_, a), (_, b)| a.signed_area().value.total_cmp(&b.signed_area().value));
             if let Some((index, _)) = surrounding_boundary {
                 areas[index].1.push(hole.clone());
             }
@@ -197,9 +199,22 @@ mod tests {
     use approx::assert_relative_eq;
 
     use super::*;
-    use crate::{IntoLength, point};
+    use crate::{IntoAngle, IntoLength, point};
 
-    pub(super) fn rectangle(x1: f64, y1: f64, x2: f64, y2: f64) -> Region {
+    pub(in crate::sketches::region) fn area(region: &Region) -> f64 {
+        region.area().get::<square_meter>()
+    }
+
+    pub(in crate::sketches::region) fn center(region: &Region) -> (f64, f64) {
+        let point = region.center();
+        (point.x().value, point.y().value)
+    }
+
+    fn p(x: f64, y: f64) -> Point<2> {
+        point!(x.m(), y.m())
+    }
+
+    pub(in crate::sketches::region) fn rectangle(x1: f64, y1: f64, x2: f64, y2: f64) -> Region {
         Region::from_edges(&[
             Edge::Line(point!(x1.m(), y1.m()), point!(x2.m(), y1.m())),
             Edge::Line(point!(x2.m(), y1.m()), point!(x2.m(), y2.m())),
@@ -209,7 +224,7 @@ mod tests {
         .unwrap()
     }
 
-    pub(super) fn circle(x: f64, y: f64, radius: f64) -> Region {
+    pub(in crate::sketches::region) fn circle(x: f64, y: f64, radius: f64) -> Region {
         Region::from_edges(&[
             Edge::Arc(
                 point!((x - radius).m(), y.m()),
@@ -261,8 +276,8 @@ mod tests {
             ),
         ])
         .unwrap();
-        assert_relative_eq!(clockwise.area(), counter_clockwise.area());
-        assert!(clockwise.area() > 0.);
+        assert_relative_eq!(area(&clockwise), area(&counter_clockwise));
+        assert!(area(&clockwise) > 0.);
     }
 
     #[test]
@@ -273,96 +288,96 @@ mod tests {
             point!(-1.m(), 0.m()),
         )])
         .unwrap();
-        assert_relative_eq!(region.area(), PI);
+        assert_relative_eq!(area(&region), PI);
     }
 
     #[test]
     fn area_of_rectangle() {
-        assert_relative_eq!(rectangle(1., 1., 3., 4.).area(), 6.)
+        assert_relative_eq!(area(&rectangle(1., 1., 3., 4.)), 6.)
     }
 
     #[test]
     fn area_of_circle() {
-        assert_relative_eq!(circle(2., 3., 1.).area(), PI, max_relative = 1e-12)
+        assert_relative_eq!(area(&circle(2., 3., 1.)), PI, max_relative = 1e-12)
     }
 
     #[test]
     fn area_of_semicircle() {
-        assert_relative_eq!(semicircle().area(), PI / 2., max_relative = 1e-12)
+        assert_relative_eq!(area(&semicircle()), PI / 2., max_relative = 1e-12)
     }
 
     #[test]
     fn center_of_rectangle() {
-        let center = rectangle(1., 1., 3., 4.).center();
-        assert_relative_eq!(center.x, 2.);
-        assert_relative_eq!(center.y, 2.5);
+        let center = center(&rectangle(1., 1., 3., 4.));
+        assert_relative_eq!(center.0, 2.);
+        assert_relative_eq!(center.1, 2.5);
     }
 
     #[test]
     fn center_of_circle() {
-        let center = circle(2., 3., 1.).center();
-        assert_relative_eq!(center.x, 2., max_relative = 1e-12);
-        assert_relative_eq!(center.y, 3., max_relative = 1e-12);
+        let center = center(&circle(2., 3., 1.));
+        assert_relative_eq!(center.0, 2., max_relative = 1e-12);
+        assert_relative_eq!(center.1, 3., max_relative = 1e-12);
     }
 
     #[test]
     fn center_of_semicircle() {
-        let center = semicircle().center();
-        assert_relative_eq!(center.x, 0., epsilon = 1e-12);
-        assert_relative_eq!(center.y, 4. / (3. * PI), max_relative = 1e-12);
+        let center = center(&semicircle());
+        assert_relative_eq!(center.0, 0., epsilon = 1e-12);
+        assert_relative_eq!(center.1, 4. / (3. * PI), max_relative = 1e-12);
     }
 
     #[test]
     fn contains_point() {
         let region = semicircle();
-        assert!(region.contains(Vec2::new(0., 0.5)));
-        assert!(region.contains(Vec2::new(0.9, 0.1)));
-        assert!(!region.contains(Vec2::new(0., -0.5)));
-        assert!(!region.contains(Vec2::new(0.9, 0.9)));
-        assert!(!region.contains(Vec2::new(2., 0.5)));
+        assert!(region.contains(p(0., 0.5)));
+        assert!(region.contains(p(0.9, 0.1)));
+        assert!(!region.contains(p(0., -0.5)));
+        assert!(!region.contains(p(0.9, 0.9)));
+        assert!(!region.contains(p(2., 0.5)));
     }
 
     #[test]
     fn contains_point_on_chord_of_arcs() {
         let region = circle(0., 0., 2.);
-        assert!(region.contains(Vec2::new(0., 0.)));
-        assert!(region.contains(Vec2::new(1., 0.)));
-        assert!(!region.contains(Vec2::new(3., 0.)));
-        assert_eq!(region.0[0].reversed().winding_number(Vec2::new(1., 0.)), -1);
+        assert!(region.contains(p(0., 0.)));
+        assert!(region.contains(p(1., 0.)));
+        assert!(!region.contains(p(3., 0.)));
+        assert_eq!(region.0[0].reversed().winding_number(p(1., 0.)), -1);
     }
 
     #[test]
     fn translated() {
-        let center = semicircle().translated(Vec2::new(2., 3.)).center();
-        assert_relative_eq!(center.x, 2., max_relative = 1e-12);
-        assert_relative_eq!(center.y, 3. + 4. / (3. * PI), max_relative = 1e-12);
+        let center = center(&semicircle().translated(p(2., 3.)));
+        assert_relative_eq!(center.0, 2., max_relative = 1e-12);
+        assert_relative_eq!(center.1, 3. + 4. / (3. * PI), max_relative = 1e-12);
     }
 
     #[test]
     fn rotated() {
-        let region = semicircle().rotated(Vec2::new(1., 0.), PI / 2.);
-        assert_relative_eq!(region.area(), PI / 2., max_relative = 1e-12);
-        assert_relative_eq!(region.center().x, 1. - 4. / (3. * PI), max_relative = 1e-12);
-        assert_relative_eq!(region.center().y, -1., max_relative = 1e-12);
+        let region = semicircle().rotated(p(1., 0.), 90.deg());
+        assert_relative_eq!(area(&region), PI / 2., max_relative = 1e-12);
+        assert_relative_eq!(center(&region).0, 1. - 4. / (3. * PI), max_relative = 1e-12);
+        assert_relative_eq!(center(&region).1, -1., max_relative = 1e-12);
     }
 
     #[test]
     fn scaled() {
-        let region = semicircle().scaled(Vec2::new(1., 0.), 2.).unwrap();
-        assert_relative_eq!(region.area(), 2. * PI, max_relative = 1e-12);
-        assert_relative_eq!(region.center().x, -1., max_relative = 1e-12);
-        assert_relative_eq!(region.center().y, 8. / (3. * PI), max_relative = 1e-12);
+        let region = semicircle().scaled(p(1., 0.), 2.).unwrap();
+        assert_relative_eq!(area(&region), 2. * PI, max_relative = 1e-12);
+        assert_relative_eq!(center(&region).0, -1., max_relative = 1e-12);
+        assert_relative_eq!(center(&region).1, 8. / (3. * PI), max_relative = 1e-12);
     }
 
     #[test]
     fn scaled_by_negative_factor_keeps_area_positive() {
-        let region = semicircle().scaled(Vec2::new(0., 0.), -1.).unwrap();
-        assert_relative_eq!(region.area(), PI / 2., max_relative = 1e-12);
-        assert_relative_eq!(region.center().y, -4. / (3. * PI), max_relative = 1e-12);
+        let region = semicircle().scaled(p(0., 0.), -1.).unwrap();
+        assert_relative_eq!(area(&region), PI / 2., max_relative = 1e-12);
+        assert_relative_eq!(center(&region).1, -4. / (3. * PI), max_relative = 1e-12);
     }
 
     #[test]
     fn scaled_by_zero() {
-        assert_eq!(semicircle().scaled(Vec2::new(0., 0.), 0.), None)
+        assert_eq!(semicircle().scaled(p(0., 0.), 0.), None)
     }
 }

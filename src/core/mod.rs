@@ -19,3 +19,4 @@ pub use path::Path;
 pub use plane::Plane;
 pub use point::Point;
 pub(crate) use round::round;
+pub(crate) mod tolerance;

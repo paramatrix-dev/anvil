@@ -59,6 +59,11 @@ impl<const DIM: usize> Dir<DIM> {
         }
     }
 
+    /// Return the components of this `Dir`, which form a vector with a length of one.
+    pub(crate) fn components(&self) -> [f64; DIM] {
+        self.0
+    }
+
     /// Return the dot-product of this `Dir` with another of the same dimension.
     pub fn dot(&self, other: Self) -> f64 {
         self.0.into_iter().zip(other.0).map(|(a, b)| a * b).sum()
@@ -101,6 +106,17 @@ impl Dir<2> {
     /// Return a `Dir<2>` rotated by a specified amount counter clockwise.
     pub fn rotate(&self, angle: Angle) -> Self {
         Self::from(self.angle() + angle)
+    }
+
+    /// Return this `Dir` rotated counter-clockwise by a quarter turn.
+    pub(crate) fn perpendicular(&self) -> Self {
+        Self([-self.0[1], self.0[0]])
+    }
+
+    /// Return the counter-clockwise angle from this `Dir` to another between -180° and 180°.
+    pub(crate) fn angle_to(&self, other: Self) -> Angle {
+        let sine = self.x() * other.y() - self.y() * other.x();
+        Angle::new::<radian>(sine.atan2(self.dot(other)))
     }
 }
 

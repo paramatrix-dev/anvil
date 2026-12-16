@@ -1,22 +1,22 @@
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 
-use crate::Edge;
+use uom::si::{angle::radian, area::square_meter, f64::Area};
 
-use super::Vec2;
-
-/// The distance in meters below which two points are considered to be the same.
-pub(crate) const EPSILON: f64 = 1e-9;
+use crate::{
+    Angle, Dir, Edge, IntoAngle, Length, Point,
+    core::tolerance::{COINCIDENCE, NEGLIGIBLE_AREA},
+};
 
 /// A directed piece of the boundary of a `Region`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Segment {
     /// A straight line between two points.
-    Line { start: Vec2, end: Vec2 },
+    Line { start: Point<2>, end: Point<2> },
     /// A section of a circle that spans less than a full turn.
     Arc {
-        start: Vec2,
-        end: Vec2,
-        center: Vec2,
+        start: Point<2>,
+        end: Point<2>,
+        center: Point<2>,
         counter_clockwise: bool,
     },
 }
@@ -24,24 +24,21 @@ impl Segment {
     /// Convert an `Edge` into segments, where edges without length result in no segment and
     /// full circles result in two.
     pub(crate) fn from_edge(edge: &Edge) -> Vec<Self> {
-        match edge {
+        match *edge {
             Edge::Line(start, end) => {
-                let (start, end) = (Vec2::from(*start), Vec2::from(*end));
-                if start.distance(end) < EPSILON {
+                if start.is_close_to(end) {
                     vec![]
                 } else {
                     vec![Self::Line { start, end }]
                 }
             }
-            Edge::Arc(start, mid, end) => {
-                Self::arc_through(Vec2::from(*start), Vec2::from(*mid), Vec2::from(*end))
-            }
+            Edge::Arc(start, mid, end) => Self::arc_through(start, mid, end),
         }
     }
 
-    fn arc_through(start: Vec2, mid: Vec2, end: Vec2) -> Vec<Self> {
-        if start.distance(end) < EPSILON {
-            if start.distance(mid) < EPSILON {
+    fn arc_through(start: Point<2>, mid: Point<2>, end: Point<2>) -> Vec<Self> {
+        if start.is_close_to(end) {
+            if start.is_close_to(mid) {
                 return vec![];
             }
             let center = (start + mid) * 0.5;
@@ -63,52 +60,50 @@ impl Segment {
 
         let to_mid = mid - start;
         let to_end = end - start;
-        let cross = to_mid.cross(to_end);
-        if cross.abs() < 1e-12 * to_mid.norm() * to_end.norm() {
+        if to_mid.is_parallel_to(to_end) {
             return vec![Self::Line { start, end }];
         }
+        let cross = to_mid.cross(to_end);
         let center = start
-            + Vec2::new(
-                to_end.y * to_mid.dot(to_mid) - to_mid.y * to_end.dot(to_end),
-                to_mid.x * to_end.dot(to_end) - to_end.x * to_mid.dot(to_mid),
-            ) * (0.5 / cross);
+            + Point::<2>::new([
+                (to_end.y() * to_mid.dot(to_mid) - to_mid.y() * to_end.dot(to_end)) / (2. * cross),
+                (to_mid.x() * to_end.dot(to_end) - to_end.x() * to_mid.dot(to_mid)) / (2. * cross),
+            ]);
         vec![Self::Arc {
             start,
             end,
             center,
-            counter_clockwise: cross > 0.,
+            counter_clockwise: cross.is_sign_positive(),
         }]
     }
 
     pub(crate) fn to_edge(self) -> Edge {
-        match &self {
-            Self::Line { start, end } => Edge::Line((*start).into(), (*end).into()),
-            Self::Arc { start, end, .. } => {
-                Edge::Arc((*start).into(), self.midpoint().into(), (*end).into())
-            }
+        match self {
+            Self::Line { start, end } => Edge::Line(start, end),
+            Self::Arc { start, end, .. } => Edge::Arc(start, self.midpoint(), end),
         }
     }
 
-    pub(crate) fn start(&self) -> Vec2 {
+    pub(crate) fn start(&self) -> Point<2> {
         match self {
             Self::Line { start, .. } | Self::Arc { start, .. } => *start,
         }
     }
 
-    pub(crate) fn end(&self) -> Vec2 {
+    pub(crate) fn end(&self) -> Point<2> {
         match self {
             Self::Line { end, .. } | Self::Arc { end, .. } => *end,
         }
     }
 
-    pub(crate) fn with_start(mut self, new_start: Vec2) -> Self {
+    pub(crate) fn with_start(mut self, new_start: Point<2>) -> Self {
         match &mut self {
             Self::Line { start, .. } | Self::Arc { start, .. } => *start = new_start,
         }
         self
     }
 
-    pub(crate) fn with_end(mut self, new_end: Vec2) -> Self {
+    pub(crate) fn with_end(mut self, new_end: Point<2>) -> Self {
         match &mut self {
             Self::Line { end, .. } | Self::Arc { end, .. } => *end = new_end,
         }
@@ -136,12 +131,12 @@ impl Segment {
         }
     }
 
-    /// Return the angle an arc spans in radians, which is positive for counter-clockwise arcs.
+    /// Return the angle an arc spans, which is positive for counter-clockwise arcs.
     ///
     /// Lines span no angle.
-    pub(crate) fn sweep(&self) -> f64 {
+    pub(crate) fn sweep(&self) -> Angle {
         match *self {
-            Self::Line { .. } => 0.,
+            Self::Line { .. } => 0.rad(),
             Self::Arc {
                 start,
                 end,
@@ -150,12 +145,12 @@ impl Segment {
             } => {
                 let mut sweep = (end - center).angle() - (start - center).angle();
                 if counter_clockwise {
-                    while sweep <= 0. {
-                        sweep += TAU;
+                    while sweep <= 0.rad() {
+                        sweep += Angle::FULL_TURN;
                     }
                 } else {
-                    while sweep >= 0. {
-                        sweep -= TAU;
+                    while sweep >= 0.rad() {
+                        sweep -= Angle::FULL_TURN;
                     }
                 }
                 sweep
@@ -163,41 +158,43 @@ impl Segment {
         }
     }
 
-    pub(crate) fn length(&self) -> f64 {
+    pub(crate) fn length(&self) -> Length {
         match *self {
-            Self::Line { start, end } => start.distance(end),
-            Self::Arc { start, center, .. } => start.distance(center) * self.sweep().abs(),
+            Self::Line { start, end } => start.distance_to(end),
+            Self::Arc { start, center, .. } => {
+                start.distance_to(center) * self.sweep().abs().get::<radian>()
+            }
         }
     }
 
     /// Return the point at a relative position along the segment, where 0 is the start and 1
     /// the end.
-    pub(crate) fn point_at(&self, t: f64) -> Vec2 {
+    pub(crate) fn point_at(&self, t: f64) -> Point<2> {
         match *self {
             Self::Line { start, end } => start + (end - start) * t,
             Self::Arc { start, center, .. } => center + (start - center).rotated(self.sweep() * t),
         }
     }
 
-    pub(crate) fn midpoint(&self) -> Vec2 {
+    pub(crate) fn midpoint(&self) -> Point<2> {
         self.point_at(0.5)
     }
 
-    /// Return the unit vector pointing in the direction of travel at a relative position.
-    pub(crate) fn tangent_at(&self, t: f64) -> Vec2 {
+    /// Return the direction of travel at a relative position or `None` if the segment is too
+    /// short to have one.
+    pub(crate) fn tangent_at(&self, t: f64) -> Option<Dir<2>> {
         match *self {
-            Self::Line { start, end } => (end - start) * (1. / start.distance(end)),
+            Self::Line { start, end } => end.direction_from(start).ok(),
             Self::Arc {
                 center,
                 counter_clockwise,
                 ..
             } => {
-                let radial = self.point_at(t) - center;
-                let radial = radial * (1. / radial.norm());
+                let radial = self.point_at(t).direction_from(center).ok()?;
                 if counter_clockwise {
-                    radial.perpendicular()
+                    Some(radial.perpendicular())
                 } else {
-                    -radial.perpendicular()
+                    Some(radial.perpendicular().perpendicular().perpendicular())
                 }
             }
         }
@@ -205,15 +202,15 @@ impl Segment {
 
     /// Return the relative position of a point along the segment or `None` if the point does not
     /// lie on it.
-    pub(crate) fn parameter_of(&self, point: Vec2) -> Option<f64> {
+    pub(crate) fn parameter_of(&self, point: Point<2>) -> Option<f64> {
         match *self {
             Self::Line { start, end } => {
                 let direction = end - start;
                 let length = direction.norm();
-                let offset = direction.cross(point - start).abs() / length;
-                let t = direction.dot(point - start) / (length * length);
-                let tolerance = EPSILON / length;
-                if offset <= EPSILON && t >= -tolerance && t <= 1. + tolerance {
+                let offset = (direction.cross(point - start) / length).abs();
+                let t: f64 = (direction.dot(point - start) / (length * length)).into();
+                let tolerance: f64 = (COINCIDENCE / length).into();
+                if offset <= COINCIDENCE && t >= -tolerance && t <= 1. + tolerance {
                     Some(t.clamp(0., 1.))
                 } else {
                     None
@@ -225,17 +222,17 @@ impl Segment {
                 counter_clockwise,
                 ..
             } => {
-                let radius = start.distance(center);
-                if (point.distance(center) - radius).abs() > EPSILON {
+                let radius = start.distance_to(center);
+                if (point.distance_to(center) - radius).abs() > COINCIDENCE {
                     return None;
                 }
                 let mut angle = (point - center).angle() - (start - center).angle();
                 if !counter_clockwise {
                     angle = -angle;
                 }
-                let angle = angle.rem_euclid(TAU);
-                let sweep = self.sweep().abs();
-                let tolerance = EPSILON / radius;
+                let angle = angle.get::<radian>().rem_euclid(TAU);
+                let sweep = self.sweep().abs().get::<radian>();
+                let tolerance: f64 = (COINCIDENCE / radius).into();
                 if angle <= sweep + tolerance {
                     Some((angle / sweep).clamp(0., 1.))
                 } else if angle >= TAU - tolerance {
@@ -247,16 +244,16 @@ impl Segment {
         }
     }
 
-    pub(crate) fn contains(&self, point: Vec2) -> bool {
+    pub(crate) fn contains(&self, point: Point<2>) -> bool {
         self.parameter_of(point).is_some()
     }
 
     /// Return the pieces this segment is divided into by the given points.
     ///
     /// Points that do not lie on the segment or coincide with its ends are ignored.
-    pub(crate) fn split_at(&self, points: &[Vec2]) -> Vec<Self> {
+    pub(crate) fn split_at(&self, points: &[Point<2>]) -> Vec<Self> {
         let length = self.length();
-        let mut cuts: Vec<(f64, Vec2)> = points
+        let mut cuts: Vec<(f64, Point<2>)> = points
             .iter()
             .filter_map(|point| self.parameter_of(*point).map(|t| (t, *point)))
             .collect();
@@ -265,8 +262,8 @@ impl Segment {
         let mut pieces = vec![];
         let mut piece_start = (0., self.start());
         for (t, point) in cuts {
-            let too_close_to_previous = (t - piece_start.0) * length < EPSILON;
-            let too_close_to_end = (1. - t) * length < EPSILON;
+            let too_close_to_previous = length * (t - piece_start.0) < COINCIDENCE;
+            let too_close_to_end = length * (1. - t) < COINCIDENCE;
             if too_close_to_previous || too_close_to_end {
                 continue;
             }
@@ -282,7 +279,7 @@ impl Segment {
     ///
     /// The points do not necessarily lie on the segments themselves. Overlapping lines and
     /// circles result in no points.
-    pub(crate) fn intersection_candidates(&self, other: &Self) -> Vec<Vec2> {
+    pub(crate) fn intersection_candidates(&self, other: &Self) -> Vec<Point<2>> {
         match (*self, *other) {
             (Self::Line { start, end }, Self::Line { start: s, end: e }) => {
                 line_line(start, end - start, s, e - s)
@@ -298,7 +295,7 @@ impl Segment {
                     start: s, center, ..
                 },
                 Self::Line { start, end },
-            ) => line_circle(start, end - start, center, s.distance(center)),
+            ) => line_circle(start, end, center, s.distance_to(center)),
             (
                 Self::Arc { start, center, .. },
                 Self::Arc {
@@ -306,50 +303,44 @@ impl Segment {
                     center: c,
                     ..
                 },
-            ) => circle_circle(center, start.distance(center), c, s.distance(c)),
+            ) => circle_circle(center, start.distance_to(center), c, s.distance_to(c)),
         }
     }
 
-    /// Return the contribution of this segment to the area and the first moments of area of the
-    /// closed loop it belongs to.
+    /// Return the signed areas this segment contributes to the closed loop it belongs to, each
+    /// with its center of mass.
     ///
-    /// Summed over a counter-clockwise loop, the first value is the enclosed area and the second
-    /// is the area multiplied with its centroid.
-    pub(crate) fn area_and_moment(&self) -> (f64, Vec2) {
+    /// Summed over a counter-clockwise loop, the areas result in the enclosed area.
+    pub(crate) fn area_contributions(&self) -> Vec<(Area, Point<2>)> {
         let (start, end) = (self.start(), self.end());
-        let chord_cross = start.cross(end);
-        let chord_area = chord_cross / 2.;
-        let chord_moment = (start + end) * (chord_cross / 6.);
-        match *self {
-            Self::Line { .. } => (chord_area, chord_moment),
-            Self::Arc {
-                center,
-                counter_clockwise,
-                ..
-            } => {
-                // the area between the chord and the arc
-                let radius = start.distance(center);
-                let sweep = self.sweep().abs();
-                let cap_area = radius * radius / 2. * (sweep - sweep.sin());
-                if cap_area < f64::MIN_POSITIVE {
-                    return (chord_area, chord_moment);
-                }
+        // the triangle between the origin and the ends of the segment
+        let mut contributions = vec![(start.cross(end) / 2., (start + end) / 3.)];
+
+        if let Self::Arc {
+            center,
+            counter_clockwise,
+            ..
+        } = *self
+        {
+            // the area between the chord and the arc
+            let radius = start.distance_to(center);
+            let sweep = self.sweep().abs().get::<radian>();
+            let shape_factor = sweep - sweep.sin();
+            let cap_area = radius * radius / 2. * shape_factor;
+            let to_arc_middle = self.midpoint().direction_from(center);
+            if let (true, Ok(to_arc_middle)) = (cap_area.value > 0., to_arc_middle) {
                 let centroid_distance =
-                    4. * radius * (sweep / 2.).sin().powi(3) / (3. * (sweep - sweep.sin()));
-                let to_arc_middle = (self.midpoint() - center) * (1. / radius);
-                let cap_centroid = center + to_arc_middle * centroid_distance;
+                    radius * (4. * (sweep / 2.).sin().powi(3) / (3. * shape_factor));
                 let sign = if counter_clockwise { 1. } else { -1. };
-                (
-                    chord_area + sign * cap_area,
-                    chord_moment + cap_centroid * (sign * cap_area),
-                )
+                contributions.push((cap_area * sign, center + to_arc_middle * centroid_distance));
             }
         }
+        contributions
     }
 
-    /// Return the signed angle in radians by which this segment winds around a point that does
-    /// not lie on it.
-    pub(crate) fn winding_angle(&self, point: Vec2) -> f64 {
+    /// Return the signed angle by which this segment winds around a point that does not lie on
+    /// it.
+    pub(crate) fn winding_angle(&self, point: Point<2>) -> Angle {
         let to_start = self.start() - point;
         let to_end = self.end() - point;
         let chord_angle = to_start.cross(to_end).atan2(to_start.dot(to_end));
@@ -361,21 +352,25 @@ impl Segment {
                 center,
                 counter_clockwise,
             } => {
-                let full_turn = if counter_clockwise { TAU } else { -TAU };
-                let is_on_chord = to_start.cross(to_end).abs()
-                    < 1e-14 * to_start.norm() * to_end.norm()
-                    && to_start.dot(to_end) < 0.;
+                let full_turn = if counter_clockwise {
+                    Angle::FULL_TURN
+                } else {
+                    -Angle::FULL_TURN
+                };
+                let no_area = Area::new::<square_meter>(0.);
+                let is_on_chord = to_start.cross(to_end).abs() < NEGLIGIBLE_AREA
+                    && to_start.dot(to_end) < no_area;
                 if is_on_chord {
                     // the sign of the chord angle is arbitrary here
                     return full_turn / 2.;
                 }
 
-                let inside_circle = point.distance(center) < start.distance(center);
+                let inside_circle = point.distance_to(center) < start.distance_to(center);
                 let side_of_chord = (end - start).cross(point - start);
                 let between_chord_and_arc = if counter_clockwise {
-                    side_of_chord < 0.
+                    side_of_chord < no_area
                 } else {
-                    side_of_chord > 0.
+                    side_of_chord > no_area
                 };
                 if inside_circle && between_chord_and_arc {
                     chord_angle + full_turn
@@ -386,22 +381,22 @@ impl Segment {
         }
     }
 
-    pub(crate) fn translated(&self, vector: Vec2) -> Self {
-        self.mapped(|point| point + vector)
+    pub(crate) fn translated(&self, displacement: Point<2>) -> Self {
+        self.mapped(|point| point + displacement)
     }
 
-    /// Return this segment rotated counter-clockwise around a point by an angle in radians.
-    pub(crate) fn rotated(&self, around: Vec2, angle: f64) -> Self {
+    /// Return this segment rotated counter-clockwise around a point.
+    pub(crate) fn rotated(&self, around: Point<2>, angle: Angle) -> Self {
         self.mapped(|point| around + (point - around).rotated(angle))
     }
 
     /// Return this segment scaled by a factor relative to a fixed point.
-    pub(crate) fn scaled(&self, fixed_point: Vec2, factor: f64) -> Self {
+    pub(crate) fn scaled(&self, fixed_point: Point<2>, factor: f64) -> Self {
         self.mapped(|point| fixed_point + (point - fixed_point) * factor)
     }
 
     /// Apply a transformation that preserves angles and orientation to all points.
-    fn mapped(&self, map: impl Fn(Vec2) -> Vec2) -> Self {
+    fn mapped(&self, map: impl Fn(Point<2>) -> Point<2>) -> Self {
         match *self {
             Self::Line { start, end } => Self::Line {
                 start: map(start),
@@ -428,13 +423,9 @@ impl Segment {
             (Self::Line { start, end }, Self::Line { start: s, end: e }) => {
                 let direction = end - start;
                 let next_direction = e - s;
-                let is_collinear = direction.cross(next_direction).abs()
-                    < 1e-12 * direction.norm() * next_direction.norm();
-                if is_collinear && direction.dot(next_direction) > 0. {
-                    Some(Self::Line { start, end: e })
-                } else {
-                    None
-                }
+                let same_direction = direction.is_parallel_to(next_direction)
+                    && direction.dot(next_direction).is_sign_positive();
+                same_direction.then_some(Self::Line { start, end: e })
             }
             (
                 Self::Arc {
@@ -450,41 +441,44 @@ impl Segment {
                     counter_clockwise: ccw,
                 },
             ) => {
-                let same_circle = center.distance(c) < EPSILON
-                    && (start.distance(center) - s.distance(c)).abs() < EPSILON;
+                let same_circle = center.is_close_to(c)
+                    && (start.distance_to(center) - s.distance_to(c)).abs() < COINCIDENCE;
                 let total_sweep = self.sweep().abs() + next.sweep().abs();
-                if same_circle && counter_clockwise == ccw && total_sweep < TAU - PI / 180. {
-                    Some(Self::Arc {
-                        start,
-                        end: e,
-                        center,
-                        counter_clockwise,
-                    })
-                } else {
-                    None
-                }
+                let stays_arc = total_sweep < Angle::FULL_TURN - 1.deg();
+                (same_circle && counter_clockwise == ccw && stays_arc).then_some(Self::Arc {
+                    start,
+                    end: e,
+                    center,
+                    counter_clockwise,
+                })
             }
             _ => None,
         }
     }
 }
 
-fn line_line(point1: Vec2, direction1: Vec2, point2: Vec2, direction2: Vec2) -> Vec<Vec2> {
-    let denominator = direction1.cross(direction2);
-    if denominator.abs() < 1e-12 * direction1.norm() * direction2.norm() {
+fn line_line(
+    point1: Point<2>,
+    direction1: Point<2>,
+    point2: Point<2>,
+    direction2: Point<2>,
+) -> Vec<Point<2>> {
+    if direction1.is_parallel_to(direction2) {
         return vec![];
     }
-    let t = (point2 - point1).cross(direction2) / denominator;
+    let t: f64 = ((point2 - point1).cross(direction2) / direction1.cross(direction2)).into();
     vec![point1 + direction1 * t]
 }
 
-fn line_circle(point: Vec2, direction: Vec2, center: Vec2, radius: f64) -> Vec<Vec2> {
-    let direction = direction * (1. / direction.norm());
-    let foot = point + direction * direction.dot(center - point);
-    let distance = foot.distance(center);
-    if distance > radius + EPSILON {
+fn line_circle(start: Point<2>, end: Point<2>, center: Point<2>, radius: Length) -> Vec<Point<2>> {
+    let Ok(direction) = end.direction_from(start) else {
+        return vec![];
+    };
+    let foot = start + direction * (center - start).along(direction);
+    let distance = foot.distance_to(center);
+    if distance > radius + COINCIDENCE {
         vec![]
-    } else if distance > radius - EPSILON {
+    } else if distance > radius - COINCIDENCE {
         vec![foot]
     } else {
         let half_chord = (radius * radius - distance * distance).sqrt();
@@ -495,24 +489,31 @@ fn line_circle(point: Vec2, direction: Vec2, center: Vec2, radius: f64) -> Vec<V
     }
 }
 
-fn circle_circle(center1: Vec2, radius1: f64, center2: Vec2, radius2: f64) -> Vec<Vec2> {
-    let distance = center1.distance(center2);
-    if distance < EPSILON
-        || distance > radius1 + radius2 + EPSILON
-        || distance < (radius1 - radius2).abs() - EPSILON
+fn circle_circle(
+    center1: Point<2>,
+    radius1: Length,
+    center2: Point<2>,
+    radius2: Length,
+) -> Vec<Point<2>> {
+    let distance = center1.distance_to(center2);
+    let Ok(direction) = center2.direction_from(center1) else {
+        return vec![];
+    };
+    if distance < COINCIDENCE
+        || distance > radius1 + radius2 + COINCIDENCE
+        || distance < (radius1 - radius2).abs() - COINCIDENCE
     {
         return vec![];
     }
-    let direction = (center2 - center1) * (1. / distance);
     let along = (distance * distance + radius1 * radius1 - radius2 * radius2) / (2. * distance);
     let foot = center1 + direction * along;
-    let touches = (distance - (radius1 + radius2)).abs() <= EPSILON
-        || (distance - (radius1 - radius2).abs()).abs() <= EPSILON;
+    let touches = (distance - (radius1 + radius2)).abs() <= COINCIDENCE
+        || (distance - (radius1 - radius2).abs()).abs() <= COINCIDENCE;
     let half_chord_squared = radius1 * radius1 - along * along;
-    if touches || half_chord_squared <= 0. {
+    if touches || half_chord_squared.value <= 0. {
         vec![foot]
     } else {
         let offset = direction.perpendicular() * half_chord_squared.sqrt();
-        vec![foot + offset, foot + -offset]
+        vec![foot + offset, foot + offset * -1.]
     }
 }

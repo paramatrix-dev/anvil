@@ -2,9 +2,9 @@ use std::ops::{Add, Div, Mul, Sub};
 
 use approx::{AbsDiffEq, RelativeEq};
 use iter_fixed::IntoIteratorFixed;
-use uom::si::length::meter;
+use uom::si::{area::square_meter, f64::Area, length::meter};
 
-use crate::{Dir, Error, Length, Plane};
+use crate::{Angle, Dir, Error, Length, Plane, core::tolerance};
 
 /// A location in space.
 ///
@@ -136,6 +136,64 @@ impl Point<3> {
     /// Return the distance of the `Point<3>` to the origin on the z-axis.
     pub fn z(&self) -> Length {
         self.0[2]
+    }
+}
+
+/// Vector algebra for points that are used as displacements.
+impl<const DIM: usize> Point<DIM> {
+    /// Return the dot product of this displacement and another.
+    pub(crate) fn dot(self, other: Self) -> Area {
+        self.0
+            .into_iter()
+            .zip(other.0)
+            .fold(Area::new::<square_meter>(0.), |sum, (a, b)| sum + a * b)
+    }
+
+    /// Return the length of this displacement.
+    pub(crate) fn norm(self) -> Length {
+        self.dot(self).sqrt()
+    }
+
+    /// Return the length of the part of this displacement that points in a direction.
+    pub(crate) fn along(self, direction: Dir<DIM>) -> Length {
+        self.0
+            .into_iter()
+            .zip(direction.components())
+            .fold(Length::new::<meter>(0.), |sum, (a, b)| sum + a * b)
+    }
+
+    /// Return true if the distance to another `Point` is negligible.
+    pub(crate) fn is_close_to(self, other: Self) -> bool {
+        (self - other).norm() < tolerance::COINCIDENCE
+    }
+}
+
+/// Vector algebra for points that are used as displacements.
+impl Point<2> {
+    /// Return the z-component of the cross product, which is positive if `other` points to the
+    /// left of this displacement.
+    pub(crate) fn cross(self, other: Self) -> Area {
+        self.x() * other.y() - self.y() * other.x()
+    }
+
+    /// Return the counter-clockwise angle from the x-axis to this displacement between -180° and
+    /// 180°.
+    pub(crate) fn angle(self) -> Angle {
+        self.y().atan2(self.x())
+    }
+
+    /// Return this displacement rotated counter-clockwise.
+    pub(crate) fn rotated(self, angle: Angle) -> Self {
+        let (sin, cos) = angle.sin_cos();
+        Self([
+            self.x() * cos - self.y() * sin,
+            self.x() * sin + self.y() * cos,
+        ])
+    }
+
+    /// Return true if this displacement and another point in the same or in opposite directions.
+    pub(crate) fn is_parallel_to(self, other: Self) -> bool {
+        self.cross(other).abs() <= self.norm() * other.norm() * tolerance::PARALLELISM.sin()
     }
 }
 

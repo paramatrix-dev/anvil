@@ -4,14 +4,12 @@ use uom::si::area::square_meter;
 use uom::si::f64::Area;
 use uom::si::length::meter;
 
-use uom::si::angle::radian;
-
 use crate::{
     Angle, Axis, Edge, Error, Face, IntoAngle, IntoLength, Length, Part, Plane, Point, backend,
     core::round,
 };
 
-use super::region::{Loop, Region, Vec2};
+use super::region::{Loop, Region};
 
 /// A closed shape in 2D space.
 #[derive(Debug, Clone)]
@@ -49,7 +47,7 @@ impl Sketch {
     /// ```
     pub fn area(&self) -> Area {
         match self.to_region() {
-            Ok(region) => Area::new::<square_meter>(region.area()),
+            Ok(region) => region.area(),
             Err(_) => Area::new::<square_meter>(0.),
         }
     }
@@ -69,8 +67,8 @@ impl Sketch {
     pub fn center(&self) -> Result<Point<2>, Error> {
         let center = self.to_region()?.center();
         Ok(Point::<2>::new([
-            round(center.x, 9).m(),
-            round(center.y, 9).m(),
+            round(center.x().get::<meter>(), 9).m(),
+            round(center.y().get::<meter>(), 9).m(),
         ]))
     }
 
@@ -346,7 +344,7 @@ impl PartialEq for Sketch {
 
         match self.intersect(other).to_region() {
             Ok(intersection) => {
-                let intersection_area = Area::new::<square_meter>(intersection.area());
+                let intersection_area = intersection.area();
                 (intersection_area - self.area()).abs() < intersection_area * 1e-7
                     && (intersection_area - other.area()).abs() < intersection_area * 1e-7
             }
@@ -380,10 +378,10 @@ impl SketchAction {
                 _ => None,
             },
             SketchAction::MoveTo(loc) => {
-                sketch.map(|sketch| sketch.translated(Vec2::from(*loc) - sketch.center()))
+                sketch.map(|sketch| sketch.translated(*loc - sketch.center()))
             }
             SketchAction::RotateAround(point, angle) => {
-                sketch.map(|sketch| sketch.rotated(Vec2::from(*point), angle.get::<radian>()))
+                sketch.map(|sketch| sketch.rotated(*point, *angle))
             }
             SketchAction::Scale(factor) => {
                 sketch.and_then(|sketch| sketch.scaled(sketch.center(), *factor))

@@ -4,7 +4,12 @@
 //! they meet, every piece is classified by where it lies relative to the other region, the pieces
 //! that bound the result are selected and finally chained into new loops.
 
-use super::{Loop, Region, Segment, Vec2, segment::EPSILON};
+use crate::{
+    Dir, Point,
+    core::tolerance::{COINCIDENCE, NEGLIGIBLE_AREA},
+};
+
+use super::{Loop, Region, Segment};
 
 /// Where a piece of the boundary of one region lies relative to another region.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,7 +106,7 @@ fn combine(
 
     let loops: Vec<Loop> = chain(selected)
         .into_iter()
-        .filter(|l| l.signed_area().abs() > EPSILON * EPSILON)
+        .filter(|l| l.signed_area().abs() > NEGLIGIBLE_AREA)
         .map(|l| l.simplified())
         .collect();
     if loops.is_empty() {
@@ -135,10 +140,12 @@ fn split_at_other(region: &Region, other: &Region) -> Vec<Segment> {
 /// Return where a piece of a boundary lies relative to a region whose boundary it does not cross.
 fn locate(piece: &Segment, region: &Region) -> Location {
     let midpoint = piece.midpoint();
-    let direction = piece.tangent_at(0.5);
     for segment in region.segments() {
-        if let Some(t) = segment.parameter_of(midpoint) {
-            return if direction.dot(segment.tangent_at(t)) > 0. {
+        let Some(t) = segment.parameter_of(midpoint) else {
+            continue;
+        };
+        if let (Some(direction), Some(other)) = (piece.tangent_at(0.5), segment.tangent_at(t)) {
+            return if direction.dot(other) > 0. {
                 Location::OnBoundarySameDirection
             } else {
                 Location::OnBoundaryOppositeDirection
@@ -157,26 +164,32 @@ fn locate(piece: &Segment, region: &Region) -> Location {
 /// Where more than one segment continues from a point, the one turning furthest to the left is
 /// followed, which keeps areas that only touch in a point separate.
 fn chain(segments: Vec<Segment>) -> Vec<Loop> {
+    let is_connected = |a: Point<2>, b: Point<2>| a.distance_to(b) < COINCIDENCE * 10.;
     let mut unused = segments;
     let mut loops = vec![];
 
     while let Some(first) = unused.pop() {
         let mut current_loop = vec![first];
+        let mut last = first;
         loop {
-            let last = *current_loop.last().expect("loop has at least one segment");
-            if last.end().distance(first.start()) < 10. * EPSILON {
+            if is_connected(last.end(), first.start()) {
                 loops.push(close(current_loop));
                 break;
             }
-            let incoming = last.tangent_at(1.);
             let next = unused
                 .iter()
                 .enumerate()
-                .filter(|(_, candidate)| candidate.start().distance(last.end()) < 10. * EPSILON)
-                .map(|(index, candidate)| (index, left_turn(incoming, candidate.tangent_at(0.))))
+                .filter(|(_, candidate)| is_connected(candidate.start(), last.end()))
+                .map(|(index, candidate)| {
+                    let turn = left_turn(last.tangent_at(1.), candidate.tangent_at(0.));
+                    (index, turn)
+                })
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             match next {
-                Some((index, _)) => current_loop.push(unused.swap_remove(index)),
+                Some((index, _)) => {
+                    last = unused.swap_remove(index);
+                    current_loop.push(last);
+                }
                 // the chain can not be closed, which only happens for degenerate input
                 None => break,
             }
@@ -186,8 +199,11 @@ fn chain(segments: Vec<Segment>) -> Vec<Loop> {
 }
 
 /// Return the angle in radians by which the direction changes to the left.
-fn left_turn(incoming: Vec2, outgoing: Vec2) -> f64 {
-    incoming.cross(outgoing).atan2(incoming.dot(outgoing))
+fn left_turn(incoming: Option<Dir<2>>, outgoing: Option<Dir<2>>) -> f64 {
+    match (incoming, outgoing) {
+        (Some(incoming), Some(outgoing)) => incoming.angle_to(outgoing).value,
+        _ => 0.,
+    }
 }
 
 /// Remove the gaps between consecutive segments that result from limited precision.
@@ -206,7 +222,7 @@ mod tests {
 
     use approx::assert_relative_eq;
 
-    use super::super::tests::{circle, rectangle};
+    use super::super::tests::{area, center, circle, rectangle};
     use super::*;
 
     fn segment_count(region: &Region) -> usize {
@@ -218,7 +234,7 @@ mod tests {
         let union = rectangle(0., 0., 2., 2.)
             .add(&rectangle(1., 1., 3., 3.))
             .unwrap();
-        assert_relative_eq!(union.area(), 7.);
+        assert_relative_eq!(area(&union), 7.);
         assert_eq!(union.0.len(), 1);
         assert_eq!(segment_count(&union), 8);
     }
@@ -228,7 +244,7 @@ mod tests {
         let union = rectangle(0., 0., 1., 2.)
             .add(&rectangle(1., 0., 2., 2.))
             .unwrap();
-        assert_relative_eq!(union.area(), 4.);
+        assert_relative_eq!(area(&union), 4.);
         assert_eq!(union.0.len(), 1);
         assert_eq!(segment_count(&union), 4);
     }
@@ -238,7 +254,7 @@ mod tests {
         let union = rectangle(0., 0., 1., 2.)
             .add(&rectangle(1., 1., 2., 3.))
             .unwrap();
-        assert_relative_eq!(union.area(), 4.);
+        assert_relative_eq!(area(&union), 4.);
         assert_eq!(union.0.len(), 1);
         assert_eq!(segment_count(&union), 8);
     }
@@ -248,7 +264,7 @@ mod tests {
         let union = rectangle(0., 0., 1., 1.)
             .add(&rectangle(3., 0., 4., 1.))
             .unwrap();
-        assert_relative_eq!(union.area(), 2.);
+        assert_relative_eq!(area(&union), 2.);
         assert_eq!(union.areas().len(), 2);
     }
 
@@ -257,14 +273,14 @@ mod tests {
         let union = rectangle(0., 0., 1., 1.)
             .add(&rectangle(1., 1., 2., 2.))
             .unwrap();
-        assert_relative_eq!(union.area(), 2.);
+        assert_relative_eq!(area(&union), 2.);
         assert_eq!(union.areas().len(), 2);
     }
 
     #[test]
     fn add_identical_regions() {
         let union = circle(0., 0., 1.).add(&circle(0., 0., 1.)).unwrap();
-        assert_relative_eq!(union.area(), PI, max_relative = 1e-12);
+        assert_relative_eq!(area(&union), PI, max_relative = 1e-12);
         assert_eq!(union.0.len(), 1);
     }
 
@@ -273,7 +289,7 @@ mod tests {
         let union = rectangle(-2., -2., 2., 2.)
             .add(&circle(0., 0., 1.))
             .unwrap();
-        assert_relative_eq!(union.area(), 16.);
+        assert_relative_eq!(area(&union), 16.);
         assert_eq!(union.0.len(), 1);
     }
 
@@ -281,7 +297,7 @@ mod tests {
     fn add_closes_hole() {
         let ring = circle(0., 0., 2.).subtract(&circle(0., 0., 1.)).unwrap();
         let union = ring.add(&circle(0., 0., 1.5)).unwrap();
-        assert_relative_eq!(union.area(), 4. * PI, max_relative = 1e-12);
+        assert_relative_eq!(area(&union), 4. * PI, max_relative = 1e-12);
         assert_eq!(union.0.len(), 1);
     }
 
@@ -292,7 +308,7 @@ mod tests {
             .unwrap()
             .add(&circle(-1., 0., 1.))
             .unwrap();
-        assert_relative_eq!(stadium.area(), 4. + PI, max_relative = 1e-12);
+        assert_relative_eq!(area(&stadium), 4. + PI, max_relative = 1e-12);
         assert_eq!(stadium.0.len(), 1);
         assert_eq!(segment_count(&stadium), 4);
     }
@@ -302,15 +318,15 @@ mod tests {
         let intersection = rectangle(0., 0., 2., 2.)
             .intersect(&rectangle(1., 1., 3., 3.))
             .unwrap();
-        assert_relative_eq!(intersection.area(), 1.);
-        assert_relative_eq!(intersection.center().x, 1.5);
-        assert_relative_eq!(intersection.center().y, 1.5);
+        assert_relative_eq!(area(&intersection), 1.);
+        assert_relative_eq!(center(&intersection).0, 1.5);
+        assert_relative_eq!(center(&intersection).1, 1.5);
     }
 
     #[test]
     fn intersect_identical_regions() {
         let intersection = circle(1., 2., 1.).intersect(&circle(1., 2., 1.)).unwrap();
-        assert_relative_eq!(intersection.area(), PI, max_relative = 1e-12);
+        assert_relative_eq!(area(&intersection), PI, max_relative = 1e-12);
     }
 
     #[test]
@@ -318,18 +334,18 @@ mod tests {
         let intersection = rectangle(-2., -2., 2., 2.)
             .intersect(&circle(0., 0., 1.))
             .unwrap();
-        assert_relative_eq!(intersection.area(), PI, max_relative = 1e-12);
+        assert_relative_eq!(area(&intersection), PI, max_relative = 1e-12);
     }
 
     #[test]
     fn intersect_circles_to_lens() {
         let lens = circle(0., 0., 1.).intersect(&circle(1., 0., 1.)).unwrap();
         assert_relative_eq!(
-            lens.area(),
+            area(&lens),
             2. * PI / 3. - f64::sqrt(3.) / 2.,
             max_relative = 1e-12
         );
-        assert_relative_eq!(lens.center().x, 0.5, max_relative = 1e-12);
+        assert_relative_eq!(center(&lens).0, 0.5, max_relative = 1e-12);
         assert_eq!(segment_count(&lens), 2);
     }
 
@@ -355,7 +371,7 @@ mod tests {
         let intersection = rectangle(-1., -1., 1., 1.)
             .intersect(&circle(0., 0., 1.))
             .unwrap();
-        assert_relative_eq!(intersection.area(), PI, max_relative = 1e-9);
+        assert_relative_eq!(area(&intersection), PI, max_relative = 1e-9);
     }
 
     #[test]
@@ -363,7 +379,7 @@ mod tests {
         let difference = rectangle(0., 0., 2., 2.)
             .subtract(&rectangle(1., 1., 3., 3.))
             .unwrap();
-        assert_relative_eq!(difference.area(), 3.);
+        assert_relative_eq!(area(&difference), 3.);
         assert_eq!(segment_count(&difference), 6);
     }
 
@@ -372,7 +388,7 @@ mod tests {
         let difference = rectangle(-1., -1., 1., 1.)
             .subtract(&circle(0., 0., 0.5))
             .unwrap();
-        assert_relative_eq!(difference.area(), 4. - PI / 4., max_relative = 1e-12);
+        assert_relative_eq!(area(&difference), 4. - PI / 4., max_relative = 1e-12);
         let areas = difference.areas();
         assert_eq!(areas.len(), 1);
         assert_eq!(areas[0].1.len(), 1);
@@ -383,8 +399,8 @@ mod tests {
         let difference = rectangle(0., 0., 2., 2.)
             .subtract(&rectangle(1., 0., 2., 2.))
             .unwrap();
-        assert_relative_eq!(difference.area(), 2.);
-        assert_relative_eq!(difference.center().x, 0.5);
+        assert_relative_eq!(area(&difference), 2.);
+        assert_relative_eq!(center(&difference).0, 0.5);
         assert_eq!(segment_count(&difference), 4);
     }
 
@@ -393,7 +409,7 @@ mod tests {
         let difference = rectangle(0., 0., 3., 1.)
             .subtract(&rectangle(1., -1., 2., 2.))
             .unwrap();
-        assert_relative_eq!(difference.area(), 2.);
+        assert_relative_eq!(area(&difference), 2.);
         assert_eq!(difference.areas().len(), 2);
     }
 
@@ -414,8 +430,8 @@ mod tests {
         let square = rectangle(0., 0., 1., 1.);
         for other in [rectangle(3., 0., 4., 1.), rectangle(1., 0., 2., 1.)] {
             let difference = square.subtract(&other).unwrap();
-            assert_relative_eq!(difference.area(), 1.);
-            assert_relative_eq!(difference.center().x, 0.5);
+            assert_relative_eq!(area(&difference), 1.);
+            assert_relative_eq!(center(&difference).0, 0.5);
             assert_eq!(segment_count(&difference), 4);
         }
     }
@@ -428,7 +444,7 @@ mod tests {
             .subtract(&rectangle(-0.5, -0.5, 0.5, 0.5))
             .unwrap();
         assert_relative_eq!(
-            difference.area(),
+            area(&difference),
             9. * PI - 4. * PI + PI - 1.,
             max_relative = 1e-12
         );
@@ -443,7 +459,7 @@ mod tests {
             .intersect(&circle(0.001, 0., 0.001))
             .unwrap();
         assert_relative_eq!(
-            lens.area(),
+            area(&lens),
             (2. * PI / 3. - f64::sqrt(3.) / 2.) * 1e-6,
             max_relative = 1e-9
         );
