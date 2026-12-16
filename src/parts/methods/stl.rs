@@ -23,10 +23,10 @@ impl Part {
         path: impl AsRef<Path>,
         tolerance: f64,
     ) -> Result<(), Error> {
-        match &self.inner {
-            Some(inner) => {
+        match self.occt_deep_copy() {
+            Some(shape) => {
                 let mut writer = ffi::StlAPI_Writer_ctor();
-                let mesh = ffi::BRepMesh_IncrementalMesh_ctor(inner, tolerance);
+                let mesh = ffi::BRepMesh_IncrementalMesh_ctor(&shape, tolerance);
                 let success = ffi::write_stl(
                     writer.pin_mut(),
                     mesh.Shape(),
@@ -191,5 +191,21 @@ mod tests {
             Cube::from_size(1.m()).write_stl(&path),
             Err(Error::StlWrite(path))
         );
+    }
+    #[test]
+    fn tolerance_does_not_depend_on_earlier_exports() {
+        let dir = TempDir::new("anvil").unwrap();
+        let sphere = Sphere::from_radius(1.m());
+        let triangle_count = |tolerance: f64| {
+            let path = dir.path().join(format!("{tolerance}.stl"));
+            sphere.write_stl_with_tolerance(&path, tolerance).unwrap();
+            std::fs::read_to_string(path)
+                .unwrap()
+                .matches("facet normal")
+                .count()
+        };
+        let fine_count = triangle_count(0.001);
+        let coarse_count = triangle_count(0.1);
+        assert!(fine_count > coarse_count);
     }
 }
