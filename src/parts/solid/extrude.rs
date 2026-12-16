@@ -1,8 +1,7 @@
 use uom::si::length::meter;
 
 use crate::{
-    Dir, Length, Plane, backend::Area, core::tolerance::COINCIDENCE, faces::Surface,
-    sketches::Segment,
+    Length, Plane, backend::Area, core::tolerance::COINCIDENCE, faces::Surface, sketches::Segment,
 };
 
 use super::{Curve, EdgeId, EdgeUse, Solid, SolidEdge, SolidFace, VertexId};
@@ -83,7 +82,7 @@ impl Solid {
                             let surface = Surface::Plane {
                                 origin: start.to_3d(plane) + bottom_offset,
                                 // the area is on the left of its boundary, so outside is right
-                                normal: cross(along, up)?,
+                                normal: along.perpendicular_to(up)?,
                             };
                             (surface, false)
                         }
@@ -134,13 +133,6 @@ impl Solid {
         }
         Self::new(vertices, edges, faces).ok()
     }
-}
-
-/// Return the direction that is perpendicular to two directions following the right-hand-rule or
-/// `None` if they are parallel.
-fn cross(a: Dir<3>, b: Dir<3>) -> Option<Dir<3>> {
-    let ([ax, ay, az], [bx, by, bz]) = (a.components(), b.components());
-    Dir::<3>::try_from([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]).ok()
 }
 
 #[cfg(test)]

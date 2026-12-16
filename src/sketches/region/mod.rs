@@ -4,12 +4,12 @@
 //! sketch plane are computed here instead of by the 3D backend.
 
 mod boolean;
-#[allow(dead_code)] // line clipping is not used before solids are combined
 mod clip;
 mod segment;
 
 use core::f64::consts::TAU;
 
+pub(crate) use clip::Side;
 pub(crate) use segment::Segment;
 use uom::si::{angle::radian, area::square_meter, f64::Area};
 

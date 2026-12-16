@@ -122,7 +122,7 @@ impl Solid {
     }
 
     /// Return an edge of a flat face as segments in the coordinates of its plane.
-    fn flat_segments(
+    pub(super) fn flat_segments(
         &self,
         edge_use: EdgeUse,
         plane_normal: Dir<3>,

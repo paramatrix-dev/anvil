@@ -3,6 +3,7 @@
 mod extrude;
 mod measure;
 mod primitives;
+mod section;
 mod stl;
 mod tessellate;
 mod transform;

@@ -149,6 +149,13 @@ impl Dir<3> {
         self.0[2]
     }
 
+    /// Return the `Dir` that is perpendicular to this one and another following the
+    /// right-hand-rule or `None` if they are parallel.
+    pub(crate) fn perpendicular_to(&self, other: Self) -> Option<Self> {
+        let ([ax, ay, az], [bx, by, bz]) = (self.0, other.0);
+        Self::try_from([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]).ok()
+    }
+
     /// Return the cross-product of this `Dir<3>` with another.
     pub fn cross(&self, other: Self) -> Self {
         Self([

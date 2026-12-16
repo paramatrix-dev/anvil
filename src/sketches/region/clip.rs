@@ -5,7 +5,7 @@ use crate::{
     core::tolerance::{COINCIDENCE, NEGLIGIBLE_AREA},
 };
 
-use super::{Region, Segment, boolean::chain};
+use super::{Loop, Region, Segment, boolean::chain};
 
 /// The side of a line when looking along its direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +27,23 @@ impl Region {
             None
         } else {
             Some(Self(loops))
+        }
+    }
+
+    /// Construct a `Region` from closed boundaries, which run counter-clockwise around areas and
+    /// clockwise around holes.
+    pub(crate) fn from_boundaries(boundaries: Vec<Vec<Segment>>) -> Option<Self> {
+        let region = Self(
+            boundaries
+                .into_iter()
+                .filter(|boundary| !boundary.is_empty())
+                .map(Loop)
+                .collect(),
+        );
+        if region.area() > NEGLIGIBLE_AREA {
+            Some(region)
+        } else {
+            None
         }
     }
 

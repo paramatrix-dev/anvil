@@ -125,6 +125,14 @@ impl Point<2> {
 }
 
 impl Point<3> {
+    /// Return the coordinates of the location on a plane that is closest to this `Point`.
+    pub(crate) fn to_2d(self, plane: Plane) -> Point<2> {
+        let offset = self - plane.origin();
+        Point::<2>::new([offset.along(plane.x()), offset.along(plane.y())])
+    }
+}
+
+impl Point<3> {
     /// Return the distance of the `Point<3>` to the origin on the x-axis.
     pub fn x(&self) -> Length {
         self.0[0]
