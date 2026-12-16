@@ -6,6 +6,8 @@ use uom::si::{angle::radian, f64::Volume, length::meter, volume::cubic_meter};
 
 use crate::{Angle, Axis, IntoLength, Length, Point};
 
+use super::Surface;
+
 /// The STEP writer of OpenCascade shares global state, so only one thread may use it at a time.
 static STEP_WRITER_LOCK: Mutex<()> = Mutex::new(());
 
@@ -143,8 +145,9 @@ impl Solid {
         status == ffi::IFSelect_ReturnStatus::IFSelect_RetDone
     }
 
-    pub(crate) fn as_occt(&self) -> &ffi::TopoDS_Shape {
-        &self.0
+    /// Return the surfaces that bound this `Solid`.
+    pub(crate) fn faces(&self) -> Vec<Surface> {
+        Surface::all_in(&self.0)
     }
 
     fn transformed(&self, transform: &ffi::gp_Trsf) -> Self {
@@ -166,7 +169,7 @@ impl Clone for Solid {
 }
 
 /// Return a copy of an OpenCascade shape that shares no data with the original.
-pub(crate) fn deep_copy(shape: &ffi::TopoDS_Shape) -> UniquePtr<ffi::TopoDS_Shape> {
+pub(super) fn deep_copy(shape: &ffi::TopoDS_Shape) -> UniquePtr<ffi::TopoDS_Shape> {
     let identity = ffi::new_transform();
     let mut operation = ffi::BRepBuilderAPI_Transform_ctor(shape, &identity, true);
     ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape())

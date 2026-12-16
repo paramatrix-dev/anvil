@@ -2,9 +2,9 @@ use cxx::UniquePtr;
 use opencascade_sys::ffi;
 use uom::si::{angle::radian, area::square_meter, f64::Area};
 
-use crate::{Angle, Axis, Edge, IntoLength, Plane, Point};
+use crate::{Angle, Axis, Edge, Error, IntoLength, Plane, Point};
 
-use super::Solid;
+use super::{Solid, Surface};
 
 /// One or more flat areas in 3D space that all lie in the same plane.
 pub(crate) struct Region(UniquePtr<ffi::TopoDS_Shape>);
@@ -117,7 +117,19 @@ impl Region {
         gprops
     }
 
-    pub(crate) fn as_occt(&self) -> &ffi::TopoDS_Shape {
-        &self.0
+    /// Return this `Region` as a single `Surface`.
+    ///
+    /// Areas that touch are merged. If the `Region` consists of multiple areas that do not touch,
+    /// an `Err(Error::DisjointSketch)` is returned.
+    pub(crate) fn to_surface(&self) -> Result<Surface, Error> {
+        let mut unifier = ffi::ShapeUpgrade_UnifySameDomain_ctor(&self.0, true, true, false);
+        unifier.pin_mut().Build();
+
+        let mut surfaces = Surface::all_in(unifier.Shape());
+        match surfaces.len() {
+            0 => Err(Error::EmptySketch),
+            1 => Ok(surfaces.remove(0)),
+            _ => Err(Error::DisjointSketch),
+        }
     }
 }

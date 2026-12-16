@@ -1,8 +1,7 @@
-use opencascade_sys::ffi;
 use uom::lib::marker::PhantomData;
 use uom::si::length::meter;
 
-use crate::{Dir, Error, Face, IntoLength, Length, Part, Point, backend::deep_copy};
+use crate::{Dir, Error, Face, Length, Part, Point};
 
 const DEFAULT_TOLERANCE: Length = Length {
     dimension: PhantomData,
@@ -124,6 +123,20 @@ impl RenderMesh {
         sum_of_points / self.points.len() as f64
     }
 
+    pub(crate) fn new(
+        points: Vec<Point<3>>,
+        indices: Vec<[usize; 3]>,
+        normals: Vec<Dir<3>>,
+        uvs: Vec<[f64; 2]>,
+    ) -> Self {
+        Self {
+            points,
+            indices,
+            normals,
+            uvs,
+        }
+    }
+
     fn empty() -> Self {
         Self {
             points: vec![],
@@ -156,91 +169,7 @@ impl TryFrom<Face> for RenderMesh {
 impl TryFrom<(Face, Length)> for RenderMesh {
     type Error = Error;
     fn try_from((face, tolerance): (Face, Length)) -> Result<Self, Self::Error> {
-        // meshing a copy keeps the result independent of earlier meshes of the same face
-        let face_copy = deep_copy(ffi::cast_face_to_shape(face.0.as_ref().unwrap()));
-        let mesh = ffi::BRepMesh_IncrementalMesh_ctor(&face_copy, tolerance.get::<meter>());
-        let face = ffi::TopoDS_cast_to_face(mesh.as_ref().unwrap().Shape());
-        let mut location = ffi::TopLoc_Location_ctor();
-
-        let triangulation_handle = ffi::BRep_Tool_Triangulation(face, location.pin_mut());
-        let transformation = ffi::TopLoc_Location_Transformation(&location);
-
-        if let Ok(triangulation) = ffi::HandlePoly_Triangulation_Get(&triangulation_handle) {
-            let mut points = vec![];
-            let mut indices = vec![];
-            let mut normals = vec![];
-            let mut uvs = vec![];
-
-            let orientation = face.Orientation();
-            let face_point_count = triangulation.NbNodes();
-            ffi::compute_normals(face, &triangulation_handle);
-
-            for node_index in 1..=face_point_count {
-                let mut point = ffi::Poly_Triangulation_Node(triangulation, node_index);
-                point.pin_mut().Transform(&transformation);
-                points.push(Point::<3>::new([
-                    point.X().m(),
-                    point.Y().m(),
-                    point.Z().m(),
-                ]));
-
-                let uv = ffi::Poly_Triangulation_UV(triangulation, node_index);
-                uvs.push([uv.X(), uv.Y()]);
-
-                let mut normal = ffi::Poly_Triangulation_Normal(triangulation, node_index);
-                normal.pin_mut().Transform(&transformation);
-                let m = if orientation == ffi::TopAbs_Orientation::TopAbs_REVERSED {
-                    -1.
-                } else {
-                    1.
-                };
-                normals.push(
-                    Dir::try_from([normal.X() * m, normal.Y() * m, normal.Z() * m])
-                        .expect("normals should not be zero"),
-                );
-            }
-
-            let mut u_min = f64::INFINITY;
-            let mut v_min = f64::INFINITY;
-            let mut u_max = f64::NEG_INFINITY;
-            let mut v_max = f64::NEG_INFINITY;
-
-            for &[u, v] in &uvs {
-                u_min = u_min.min(u);
-                v_min = v_min.min(v);
-                u_max = u_max.max(u);
-                v_max = v_max.max(v);
-            }
-
-            for [u, v] in &mut uvs {
-                *u = (*u - u_min) / (u_max - u_min);
-                *v = (*v - v_min) / (v_max - v_min);
-
-                if orientation == ffi::TopAbs_Orientation::TopAbs_REVERSED {
-                    *u = 1.0 - *u;
-                }
-            }
-
-            for triangle_index in 1..=triangulation.NbTriangles() {
-                let triangle = triangulation.Triangle(triangle_index);
-                let mut node_ids = [triangle.Value(1), triangle.Value(2), triangle.Value(3)]
-                    .map(|id| id as usize - 1);
-
-                if orientation == ffi::TopAbs_Orientation::TopAbs_REVERSED {
-                    node_ids.swap(1, 2);
-                }
-                indices.push(node_ids);
-            }
-
-            Ok(RenderMesh {
-                points,
-                indices,
-                normals,
-                uvs,
-            })
-        } else {
-            Err(Error::Triangulation)
-        }
+        face.0.mesh(tolerance)
     }
 }
 impl TryFrom<Part> for RenderMesh {

@@ -1,6 +1,5 @@
 use std::vec;
 
-use opencascade_sys::ffi;
 use uom::si::area::square_meter;
 use uom::si::f64::Area;
 use uom::si::length::meter;
@@ -304,22 +303,7 @@ impl Sketch {
     /// If the `Sketch` is empty, an `Err(Error::EmptySketch)` is returned. If it consists of
     /// multiple areas that do not touch, an `Err(Error::DisjointSketch)` is returned.
     pub fn to_face(self, plane: Plane) -> Result<Face, Error> {
-        let region = self.to_region(plane)?;
-        let mut unifier =
-            ffi::ShapeUpgrade_UnifySameDomain_ctor(region.as_occt(), true, true, false);
-        unifier.pin_mut().Build();
-
-        let mut explorer =
-            ffi::TopExp_Explorer_ctor(unifier.Shape(), ffi::TopAbs_ShapeEnum::TopAbs_FACE);
-        if !explorer.More() {
-            return Err(Error::EmptySketch);
-        }
-        let face = Face::from_occt(ffi::TopoDS_cast_to_face(explorer.Current()));
-        explorer.pin_mut().Next();
-        if explorer.More() {
-            return Err(Error::DisjointSketch);
-        }
-        Ok(face)
+        Ok(Face(self.to_region(plane)?.to_surface()?))
     }
 
     pub(crate) fn from_edges(edges: Vec<Edge>) -> Self {
