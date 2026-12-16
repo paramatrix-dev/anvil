@@ -30,14 +30,25 @@ include = [
 
 [features]
 default = ["builtin"]
-builtin = [ "opencascade-sys/builtin" ]
+# Use OpenCascade as the geometry kernel.
+occt = ["dep:cxx", "dep:opencascade-sys"]
+# Use OpenCascade as the geometry kernel and compile it from source.
+builtin = ["occt", "opencascade-sys/builtin"]
+# Use the pure Rust kernel truck instead of OpenCascade (experimental and incomplete).
+truck = ["dep:truck-meshalgo", "dep:truck-modeling", "dep:truck-polymesh", "dep:truck-shapeops", "dep:truck-stepio", "dep:truck-topology"]
 
 [dependencies]
 approx = "0.5"
-cxx = "1"
+cxx = { version = "1", optional = true }
 iter_fixed = "0.4.0"
-opencascade-sys = { git = "https://github.com/bschwind/opencascade-rs", rev = "c30da56647c2a60393984458439180886ecaf951" }
+opencascade-sys = { git = "https://github.com/bschwind/opencascade-rs", rev = "c30da56647c2a60393984458439180886ecaf951", optional = true }
 tempfile = "3.19.1"
+truck-meshalgo = { version = "0.4.0", optional = true }
+truck-modeling = { version = "0.6.0", optional = true }
+truck-polymesh = { version = "0.6.0", optional = true }
+truck-shapeops = { version = "0.4.0", optional = true }
+truck-stepio = { version = "0.3.0", optional = true }
+truck-topology = { version = "0.6.0", optional = true }
 uom = "0.37.0"
 
 [dev-dependencies]
