@@ -272,54 +272,8 @@ mod tests {
         )
     }
 
-    fn cylinder() -> Result<Solid, Defect> {
-        let axis = Axis::<3>::new(point!(0, 0, 0), dir!(0, 0, 1));
-        let bottom = point!(0.m(), 0.m(), -1.m());
-        let top = point!(0.m(), 0.m(), 1.m());
-        let circle = |center, vertex| SolidEdge {
-            start: VertexId(vertex),
-            end: VertexId(vertex),
-            curve: Curve::Circle {
-                center,
-                normal: dir!(0, 0, 1),
-            },
-        };
-        let boundary = |edge, reversed| {
-            vec![EdgeUse {
-                edge: EdgeId(edge),
-                reversed,
-            }]
-        };
-        Solid::new(
-            vec![point!(1.m(), 0.m(), -1.m()), point!(1.m(), 0.m(), 1.m())],
-            vec![circle(bottom, 0), circle(top, 1)],
-            vec![
-                SolidFace {
-                    surface: Surface::Plane {
-                        origin: bottom,
-                        normal: dir!(0, 0, -1),
-                    },
-                    flipped: false,
-                    boundaries: vec![boundary(0, true)],
-                },
-                SolidFace {
-                    surface: Surface::Plane {
-                        origin: top,
-                        normal: dir!(0, 0, 1),
-                    },
-                    flipped: false,
-                    boundaries: vec![boundary(1, false)],
-                },
-                SolidFace {
-                    surface: Surface::Cylinder {
-                        axis,
-                        radius: 1.m(),
-                    },
-                    flipped: false,
-                    boundaries: vec![boundary(0, false), boundary(1, true)],
-                },
-            ],
-        )
+    fn cylinder() -> Option<Solid> {
+        Solid::cylinder(1.m(), 2.m())
     }
 
     #[test]

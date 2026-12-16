@@ -1,6 +1,6 @@
 use uom::si::length::meter;
 
-use crate::{Dir, Length, Point, dir, faces::Surface, point};
+use crate::{Axis, Dir, Length, Point, dir, faces::Surface, point};
 
 use super::{Curve, EdgeId, EdgeUse, Solid, SolidEdge, SolidFace, VertexId};
 
@@ -34,6 +34,62 @@ impl Solid {
             ],
         );
         Self::new(vertices, edges, faces).ok()
+    }
+
+    /// Construct a cylinder around the z-axis that is centered at the origin.
+    pub(crate) fn cylinder(radius: Length, height: Length) -> Option<Self> {
+        let zero = Length::new::<meter>(0.);
+        if radius <= zero || height <= zero {
+            return None;
+        }
+        let up = dir!(0, 0, 1);
+        let bottom = point!(zero, zero, height * -0.5);
+        let top = point!(zero, zero, height * 0.5);
+        let circle = |center, vertex| SolidEdge {
+            start: VertexId(vertex),
+            end: VertexId(vertex),
+            curve: Curve::Circle { center, normal: up },
+        };
+        let boundary = |edge, reversed| {
+            vec![EdgeUse {
+                edge: EdgeId(edge),
+                reversed,
+            }]
+        };
+        Self::new(
+            vec![
+                point!(radius, zero, height * -0.5),
+                point!(radius, zero, height * 0.5),
+            ],
+            vec![circle(bottom, 0), circle(top, 1)],
+            vec![
+                SolidFace {
+                    surface: Surface::Plane {
+                        origin: bottom,
+                        normal: up.reversed(),
+                    },
+                    flipped: false,
+                    boundaries: vec![boundary(0, true)],
+                },
+                SolidFace {
+                    surface: Surface::Plane {
+                        origin: top,
+                        normal: up,
+                    },
+                    flipped: false,
+                    boundaries: vec![boundary(1, false)],
+                },
+                SolidFace {
+                    surface: Surface::Cylinder {
+                        axis: Axis::<3>::new(Point::<3>::origin(), up),
+                        radius,
+                    },
+                    flipped: false,
+                    boundaries: vec![boundary(0, false), boundary(1, true)],
+                },
+            ],
+        )
+        .ok()
     }
 }
 
@@ -113,5 +169,33 @@ mod tests {
         assert_eq!(Solid::cuboid(corner, 0.m(), 1.m(), 1.m()), None);
         assert_eq!(Solid::cuboid(corner, 1.m(), -1.m(), 1.m()), None);
         assert_eq!(Solid::cuboid(corner, 1.m(), 1.m(), 0.m()), None);
+    }
+
+    #[test]
+    fn cylinder_has_two_planes_and_a_cylindrical_surface() {
+        let cylinder = Solid::cylinder(2.m(), 4.m()).unwrap();
+        assert_eq!(cylinder.faces().len(), 3);
+        let planes = cylinder
+            .faces()
+            .iter()
+            .filter(|face| matches!(face.surface, Surface::Plane { .. }));
+        assert_eq!(planes.count(), 2);
+        for face in cylinder.faces() {
+            assert!(face.surface.distance_to(point!(0, 0, 0)) < 0.m());
+        }
+    }
+
+    #[test]
+    fn cylinder_is_centered_at_the_origin_around_the_z_axis() {
+        let cylinder = Solid::cylinder(2.m(), 4.m()).unwrap();
+        assert!(cylinder.vertices().contains(&point!(2.m(), 0.m(), -2.m())));
+        assert!(cylinder.vertices().contains(&point!(2.m(), 0.m(), 2.m())));
+    }
+
+    #[test]
+    fn cylinder_without_volume() {
+        assert_eq!(Solid::cylinder(0.m(), 1.m()), None);
+        assert_eq!(Solid::cylinder(1.m(), 0.m()), None);
+        assert_eq!(Solid::cylinder(-1.m(), 1.m()), None);
     }
 }
