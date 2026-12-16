@@ -1,0 +1,444 @@
+//! The lines and circles in which surfaces meet.
+
+use crate::{Axis, Dir, Length, Point, core::tolerance::COINCIDENCE, faces::Surface};
+
+use super::{Unsupported, chart::Trace};
+
+/// Directions that differ by a smaller angle in radians are treated as parallel.
+const PARALLEL: f64 = 1e-9;
+
+/// Return the lines and circles in which two surfaces cross each other, in arbitrary directions.
+///
+/// Surfaces that only touch or lie on each other do not cross. Curves that are neither lines
+/// nor circles, like the ellipse in which a tilted plane cuts a cylinder, are not supported.
+pub(super) fn traces(first: &Surface, second: &Surface) -> Result<Vec<Trace>, Unsupported> {
+    match (*first, *second) {
+        (
+            Surface::Plane { origin, normal },
+            Surface::Plane {
+                origin: other_origin,
+                normal: other_normal,
+            },
+        ) => Ok(plane_plane(origin, normal, other_origin, other_normal)),
+        (Surface::Plane { origin, normal }, Surface::Sphere { center, radius })
+        | (Surface::Sphere { center, radius }, Surface::Plane { origin, normal }) => {
+            Ok(plane_sphere(origin, normal, center, radius))
+        }
+        (Surface::Plane { origin, normal }, Surface::Cylinder { axis, radius })
+        | (Surface::Cylinder { axis, radius }, Surface::Plane { origin, normal }) => {
+            plane_cylinder(origin, normal, axis, radius)
+        }
+        (
+            Surface::Sphere { center, radius },
+            Surface::Sphere {
+                center: other_center,
+                radius: other_radius,
+            },
+        ) => Ok(sphere_sphere(center, radius, other_center, other_radius)),
+        (
+            Surface::Cylinder { axis, radius },
+            Surface::Sphere {
+                center,
+                radius: size,
+            },
+        )
+        | (
+            Surface::Sphere {
+                center,
+                radius: size,
+            },
+            Surface::Cylinder { axis, radius },
+        ) => cylinder_sphere(axis, radius, center, size),
+        (
+            Surface::Cylinder { axis, radius },
+            Surface::Cylinder {
+                axis: other_axis,
+                radius: other_radius,
+            },
+        ) => cylinder_cylinder(axis, radius, other_axis, other_radius),
+    }
+}
+
+/// Return the direction perpendicular to two directions or `None` if they are parallel.
+fn across(first: Dir<3>, second: Dir<3>) -> Option<Dir<3>> {
+    let ([ax, ay, az], [bx, by, bz]) = (first.components(), second.components());
+    let cross = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
+    let size = cross.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if size < PARALLEL {
+        None
+    } else {
+        Dir::<3>::try_from(cross).ok()
+    }
+}
+
+/// Return half the length of a chord of a circle that passes its center at a distance.
+fn half_chord(radius: Length, distance: Length) -> Length {
+    (radius * radius - distance * distance).sqrt()
+}
+
+/// Return the part of an offset that is perpendicular to a direction.
+fn beside(offset: Point<3>, direction: Dir<3>) -> Point<3> {
+    offset - direction * offset.along(direction)
+}
+
+fn plane_plane(
+    origin: Point<3>,
+    normal: Dir<3>,
+    other_origin: Point<3>,
+    other_normal: Dir<3>,
+) -> Vec<Trace> {
+    let Some(direction) = across(normal, other_normal) else {
+        return vec![];
+    };
+    // the direction in the first plane that leads straight to the other plane
+    let Some(toward) = across(direction, normal) else {
+        return vec![];
+    };
+    let distance = (other_origin - origin).along(other_normal) / toward.dot(other_normal);
+    vec![Trace::Line {
+        through: origin + toward * distance,
+        direction,
+    }]
+}
+
+fn plane_sphere(origin: Point<3>, normal: Dir<3>, center: Point<3>, radius: Length) -> Vec<Trace> {
+    let distance = (center - origin).along(normal);
+    if distance.abs() > radius - COINCIDENCE {
+        return vec![];
+    }
+    vec![Trace::Circle {
+        center: center - normal * distance,
+        normal,
+        radius: half_chord(radius, distance),
+    }]
+}
+
+fn plane_cylinder(
+    origin: Point<3>,
+    normal: Dir<3>,
+    axis: Axis<3>,
+    radius: Length,
+) -> Result<Vec<Trace>, Unsupported> {
+    let Some(sideways) = across(axis.direction, normal) else {
+        // the plane is perpendicular to the axis
+        let height = (origin - axis.origin).along(normal) / axis.direction.dot(normal);
+        return Ok(vec![Trace::Circle {
+            center: axis.origin + axis.direction * height,
+            normal: axis.direction,
+            radius,
+        }]);
+    };
+    if axis.direction.dot(normal).abs() > PARALLEL {
+        return Err(Unsupported);
+    }
+    let distance = (axis.origin - origin).along(normal);
+    if distance.abs() > radius - COINCIDENCE {
+        return Ok(vec![]);
+    }
+    let foot = axis.origin - normal * distance;
+    let offset = sideways * half_chord(radius, distance);
+    Ok([foot + offset, foot - offset]
+        .into_iter()
+        .map(|through| Trace::Line {
+            through,
+            direction: axis.direction,
+        })
+        .collect())
+}
+
+fn sphere_sphere(
+    center: Point<3>,
+    radius: Length,
+    other_center: Point<3>,
+    other_radius: Length,
+) -> Vec<Trace> {
+    let distance = center.distance_to(other_center);
+    let Ok(toward) = other_center.direction_from(center) else {
+        return vec![];
+    };
+    if distance < COINCIDENCE
+        || distance > radius + other_radius - COINCIDENCE
+        || distance < (radius - other_radius).abs() + COINCIDENCE
+    {
+        return vec![];
+    }
+    let along =
+        (distance * distance + radius * radius - other_radius * other_radius) / (distance * 2.);
+    vec![Trace::Circle {
+        center: center + toward * along,
+        normal: toward,
+        radius: half_chord(radius, along),
+    }]
+}
+
+fn cylinder_sphere(
+    axis: Axis<3>,
+    radius: Length,
+    center: Point<3>,
+    size: Length,
+) -> Result<Vec<Trace>, Unsupported> {
+    let height = (center - axis.origin).along(axis.direction);
+    let distance = beside(center - axis.origin, axis.direction).norm();
+    if distance > radius + size - COINCIDENCE || distance + size < radius + COINCIDENCE {
+        // the sphere is outside or inside of the cylinder
+        return Ok(vec![]);
+    }
+    if distance > COINCIDENCE {
+        return Err(Unsupported);
+    }
+    if size < radius + COINCIDENCE {
+        return Ok(vec![]);
+    }
+    let offset = half_chord(size, radius);
+    Ok([height + offset, height - offset]
+        .into_iter()
+        .map(|height| Trace::Circle {
+            center: axis.origin + axis.direction * height,
+            normal: axis.direction,
+            radius,
+        })
+        .collect())
+}
+
+fn cylinder_cylinder(
+    axis: Axis<3>,
+    radius: Length,
+    other_axis: Axis<3>,
+    other_radius: Length,
+) -> Result<Vec<Trace>, Unsupported> {
+    let between = other_axis.origin - axis.origin;
+    if let Some(apart) = across(axis.direction, other_axis.direction) {
+        // axes that are not parallel only matter if the cylinders are too far apart to meet
+        return if between.along(apart).abs() > radius + other_radius - COINCIDENCE {
+            Ok(vec![])
+        } else {
+            Err(Unsupported)
+        };
+    }
+    let between = beside(between, axis.direction);
+    let distance = between.norm();
+    let Ok(toward) = between.direction_from(Point::<3>::origin()) else {
+        return Ok(vec![]);
+    };
+    if distance < COINCIDENCE
+        || distance > radius + other_radius - COINCIDENCE
+        || distance < (radius - other_radius).abs() + COINCIDENCE
+    {
+        return Ok(vec![]);
+    }
+    let along =
+        (distance * distance + radius * radius - other_radius * other_radius) / (distance * 2.);
+    let Some(sideways) = across(axis.direction, toward) else {
+        return Ok(vec![]);
+    };
+    let foot = axis.origin + toward * along;
+    let offset = sideways * half_chord(radius, along);
+    Ok([foot + offset, foot - offset]
+        .into_iter()
+        .map(|through| Trace::Line {
+            through,
+            direction: axis.direction,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
+
+    use super::*;
+    use crate::{IntoLength, dir, point};
+
+    fn plane(origin: Point<3>, normal: Dir<3>) -> Surface {
+        Surface::Plane { origin, normal }
+    }
+
+    fn sphere(center: Point<3>, radius: f64) -> Surface {
+        Surface::Sphere {
+            center,
+            radius: radius.m(),
+        }
+    }
+
+    fn cylinder(origin: Point<3>, direction: Dir<3>, radius: f64) -> Surface {
+        Surface::Cylinder {
+            axis: Axis::<3>::new(origin, direction),
+            radius: radius.m(),
+        }
+    }
+
+    fn origin() -> Point<3> {
+        point!(0, 0, 0)
+    }
+
+    /// Assert that all traces lie on both surfaces.
+    fn assert_on_both(first: &Surface, second: &Surface, count: usize) -> Vec<Trace> {
+        let found = traces(first, second).unwrap();
+        assert_eq!(found.len(), count);
+        assert_eq!(traces(second, first).unwrap().len(), count);
+        for trace in &found {
+            let start = trace.sample().unwrap();
+            let points = match *trace {
+                Trace::Line { direction, .. } => vec![start, start + direction * 3.m()],
+                Trace::Circle { center, .. } => vec![start, center + (center - start)],
+            };
+            for point in points {
+                assert!(first.distance_to(point).abs() < 1e-12.m());
+                assert!(second.distance_to(point).abs() < 1e-12.m());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn planes_meet_in_a_line() {
+        let first = plane(point!(0.m(), 0.m(), 1.m()), dir!(0, 0, 1));
+        let second = plane(point!(2.m(), 0.m(), 0.m()), dir!(1, 0, 1));
+        let found = assert_on_both(&first, &second, 1);
+        let Trace::Line { direction, .. } = found[0] else {
+            panic!("not a line");
+        };
+        assert_relative_eq!(direction.dot(dir!(0, 1, 0)).abs(), 1.);
+    }
+
+    #[test]
+    fn parallel_planes_do_not_meet() {
+        let first = plane(origin(), dir!(0, 0, 1));
+        assert_on_both(
+            &first,
+            &plane(point!(0.m(), 0.m(), 1.m()), dir!(0, 0, -1)),
+            0,
+        );
+        assert_on_both(&first, &first, 0);
+    }
+
+    #[test]
+    fn plane_meets_sphere_in_a_circle() {
+        let ball = sphere(point!(1.m(), 2.m(), 3.m()), 5.);
+        let found = assert_on_both(&plane(point!(0.m(), 0.m(), 6.m()), dir!(0, 0, 1)), &ball, 1);
+        let Trace::Circle { center, radius, .. } = found[0] else {
+            panic!("not a circle");
+        };
+        assert_abs_diff_eq!(center, point!(1.m(), 2.m(), 6.m()));
+        assert_relative_eq!(radius.value, 4.);
+        // touching or missing
+        assert_on_both(&plane(point!(0.m(), 0.m(), 8.m()), dir!(0, 0, 1)), &ball, 0);
+        assert_on_both(&plane(point!(0.m(), 0.m(), 9.m()), dir!(0, 0, 1)), &ball, 0);
+    }
+
+    #[test]
+    fn plane_across_a_cylinder_meets_it_in_a_circle() {
+        let tube = cylinder(point!(1.m(), 2.m(), 0.m()), dir!(0, 0, 1), 2.);
+        let found = assert_on_both(
+            &plane(point!(0.m(), 0.m(), 5.m()), dir!(0, 0, -1)),
+            &tube,
+            1,
+        );
+        let Trace::Circle { center, radius, .. } = found[0] else {
+            panic!("not a circle");
+        };
+        assert_abs_diff_eq!(center, point!(1.m(), 2.m(), 5.m()));
+        assert_relative_eq!(radius.value, 2.);
+    }
+
+    #[test]
+    fn plane_along_a_cylinder_meets_it_in_two_lines() {
+        let tube = cylinder(origin(), dir!(0, 0, 1), 2.);
+        assert_on_both(&plane(point!(1.m(), 0.m(), 0.m()), dir!(1, 0, 0)), &tube, 2);
+        // touching or missing
+        assert_on_both(&plane(point!(2.m(), 0.m(), 0.m()), dir!(1, 0, 0)), &tube, 0);
+        assert_on_both(&plane(point!(3.m(), 0.m(), 0.m()), dir!(1, 0, 0)), &tube, 0);
+    }
+
+    #[test]
+    fn tilted_plane_through_a_cylinder_is_not_supported() {
+        let tube = cylinder(origin(), dir!(0, 0, 1), 2.);
+        assert_eq!(
+            traces(&plane(origin(), dir!(1, 0, 1)), &tube),
+            Err(Unsupported)
+        );
+    }
+
+    #[test]
+    fn spheres_meet_in_a_circle() {
+        let found = assert_on_both(
+            &sphere(origin(), 5.),
+            &sphere(point!(0.m(), 8.m(), 0.m()), 5.),
+            1,
+        );
+        let Trace::Circle { center, radius, .. } = found[0] else {
+            panic!("not a circle");
+        };
+        assert_abs_diff_eq!(center, point!(0.m(), 4.m(), 0.m()));
+        assert_relative_eq!(radius.value, 3.);
+    }
+
+    #[test]
+    fn spheres_that_touch_or_contain_each_other_do_not_meet() {
+        let ball = sphere(origin(), 2.);
+        assert_on_both(&ball, &sphere(point!(3.m(), 0.m(), 0.m()), 1.), 0);
+        assert_on_both(&ball, &sphere(point!(1.m(), 0.m(), 0.m()), 1.), 0);
+        assert_on_both(&ball, &sphere(point!(0.5.m(), 0.m(), 0.m()), 1.), 0);
+        assert_on_both(&ball, &sphere(point!(9.m(), 0.m(), 0.m()), 1.), 0);
+        assert_on_both(&ball, &ball, 0);
+    }
+
+    #[test]
+    fn sphere_on_the_axis_of_a_cylinder_meets_it_in_two_circles() {
+        let tube = cylinder(origin(), dir!(0, 0, 1), 3.);
+        assert_on_both(&tube, &sphere(point!(0.m(), 0.m(), 1.m()), 5.), 2);
+        assert_on_both(&tube, &sphere(point!(0.m(), 0.m(), 1.m()), 3.), 0);
+        assert_on_both(&tube, &sphere(point!(0.m(), 0.m(), 1.m()), 2.), 0);
+    }
+
+    #[test]
+    fn sphere_beside_the_axis_of_a_cylinder() {
+        let tube = cylinder(origin(), dir!(0, 0, 1), 3.);
+        // far outside and well inside
+        assert_on_both(&tube, &sphere(point!(9.m(), 0.m(), 1.m()), 5.), 0);
+        assert_on_both(&tube, &sphere(point!(1.m(), 0.m(), 1.m()), 1.), 0);
+        assert_eq!(
+            traces(&tube, &sphere(point!(3.m(), 0.m(), 1.m()), 1.)),
+            Err(Unsupported)
+        );
+    }
+
+    #[test]
+    fn parallel_cylinders_meet_in_two_lines() {
+        let tube = cylinder(origin(), dir!(0, 0, 1), 5.);
+        assert_on_both(
+            &tube,
+            &cylinder(point!(0.m(), 8.m(), 3.m()), dir!(0, 0, -1), 5.),
+            2,
+        );
+        // touching, inside, apart and identical
+        assert_on_both(
+            &tube,
+            &cylinder(point!(0.m(), 7.m(), 0.m()), dir!(0, 0, 1), 2.),
+            0,
+        );
+        assert_on_both(
+            &tube,
+            &cylinder(point!(0.m(), 1.m(), 0.m()), dir!(0, 0, 1), 2.),
+            0,
+        );
+        assert_on_both(
+            &tube,
+            &cylinder(point!(0.m(), 9.m(), 0.m()), dir!(0, 0, 1), 2.),
+            0,
+        );
+        assert_on_both(&tube, &cylinder(origin(), dir!(0, 0, 1), 2.), 0);
+        assert_on_both(&tube, &tube, 0);
+    }
+
+    #[test]
+    fn crossing_cylinders_are_not_supported_unless_they_are_apart() {
+        let tube = cylinder(origin(), dir!(0, 0, 1), 1.);
+        assert_eq!(
+            traces(&tube, &cylinder(origin(), dir!(1, 0, 0), 1.)),
+            Err(Unsupported)
+        );
+        let far = cylinder(point!(0.m(), 5.m(), 0.m()), dir!(1, 0, 0), 1.);
+        assert_eq!(traces(&tube, &far), Ok(vec![]));
+    }
+}

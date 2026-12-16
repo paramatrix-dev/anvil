@@ -5,6 +5,7 @@ mod boolean;
 mod chart;
 mod extrude;
 mod measure;
+mod meet;
 mod primitives;
 mod section;
 mod stl;
@@ -143,6 +144,10 @@ pub(crate) enum Defect {
     /// or do not agree on which side is outside.
     EdgeNotShared(EdgeId),
 }
+
+/// The error for solids whose surfaces meet in a curve that is neither a line nor a circle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Unsupported;
 
 /// One or more bodies in 3D space that enclose a volume.
 ///
