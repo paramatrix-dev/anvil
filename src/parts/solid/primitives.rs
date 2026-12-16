@@ -91,6 +91,22 @@ impl Solid {
         )
         .ok()
     }
+
+    /// Construct a sphere that is centered at the origin.
+    pub(crate) fn sphere(radius: Length) -> Option<Self> {
+        if radius <= Length::new::<meter>(0.) {
+            return None;
+        }
+        let face = SolidFace {
+            surface: Surface::Sphere {
+                center: Point::<3>::origin(),
+                radius,
+            },
+            flipped: false,
+            boundaries: vec![],
+        };
+        Self::new(vec![], vec![], vec![face]).ok()
+    }
 }
 
 /// Return the vertices, edges and faces of a solid with flat faces and straight edges, where
@@ -197,5 +213,27 @@ mod tests {
         assert_eq!(Solid::cylinder(0.m(), 1.m()), None);
         assert_eq!(Solid::cylinder(1.m(), 0.m()), None);
         assert_eq!(Solid::cylinder(-1.m(), 1.m()), None);
+    }
+
+    #[test]
+    fn sphere_is_a_single_face_around_the_origin() {
+        let sphere = Solid::sphere(2.m()).unwrap();
+        assert_eq!(
+            sphere.faces(),
+            &[SolidFace {
+                surface: Surface::Sphere {
+                    center: point!(0, 0, 0),
+                    radius: 2.m()
+                },
+                flipped: false,
+                boundaries: vec![]
+            }]
+        );
+    }
+
+    #[test]
+    fn sphere_without_volume() {
+        assert_eq!(Solid::sphere(0.m()), None);
+        assert_eq!(Solid::sphere(-1.m()), None);
     }
 }
