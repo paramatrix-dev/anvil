@@ -325,21 +325,16 @@ impl Sketch {
 
     /// Place the area occupied by this `Sketch` on a plane in 3D space.
     fn to_backend_region(&self, plane: Plane) -> Result<backend::Region, Error> {
-        let mut backend_region: Option<backend::Region> = None;
-        for (boundary, holes) in self.to_region()?.areas() {
-            let mut area = backend::Region::from_edges(&loop_to_edges(&boundary), plane)
-                .ok_or(Error::EmptySketch)?;
-            for hole in holes {
-                let hole = backend::Region::from_edges(&loop_to_edges(&hole), plane)
-                    .ok_or(Error::EmptySketch)?;
-                area = area.subtract(&hole).ok_or(Error::EmptySketch)?;
-            }
-            backend_region = match backend_region {
-                Some(region) => region.add(&area),
-                None => Some(area),
-            };
-        }
-        backend_region.ok_or(Error::EmptySketch)
+        let areas: Vec<backend::Area> = self
+            .to_region()?
+            .areas()
+            .iter()
+            .map(|(boundary, holes)| backend::Area {
+                boundary: loop_to_edges(boundary),
+                holes: holes.iter().map(loop_to_edges).collect(),
+            })
+            .collect();
+        backend::Region::from_areas(&areas, plane).ok_or(Error::EmptySketch)
     }
 }
 

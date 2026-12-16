@@ -3,6 +3,7 @@ use cxx::UniquePtr;
 use opencascade_sys::ffi;
 
 use super::{Solid, Surface, convert};
+use crate::backend::Area;
 
 /// One or more flat areas in 3D space that all lie in the same plane.
 pub(crate) struct Region(UniquePtr<ffi::TopoDS_Shape>);
@@ -17,8 +18,24 @@ impl Region {
         }
     }
 
+    /// Construct a `Region` from separate areas on a plane.
+    pub(crate) fn from_areas(areas: &[Area], plane: Plane) -> Option<Self> {
+        let mut region: Option<Self> = None;
+        for area in areas {
+            let mut area_region = Self::from_edges(&area.boundary, plane)?;
+            for hole in &area.holes {
+                area_region = area_region.subtract(&Self::from_edges(hole, plane)?)?;
+            }
+            region = match region {
+                Some(region) => region.add(&area_region),
+                None => Some(area_region),
+            };
+        }
+        region
+    }
+
     /// Construct the `Region` enclosed by a closed loop of edges that lie on a plane.
-    pub(crate) fn from_edges(edges: &[Edge], plane: Plane) -> Option<Self> {
+    fn from_edges(edges: &[Edge], plane: Plane) -> Option<Self> {
         let occt_edges: Vec<UniquePtr<ffi::TopoDS_Edge>> = edges
             .iter()
             .filter_map(|edge| edge_to_occt(edge, plane))
@@ -38,13 +55,13 @@ impl Region {
     }
 
     /// Return the union of this `Region` and another.
-    pub(crate) fn add(&self, other: &Self) -> Option<Self> {
+    fn add(&self, other: &Self) -> Option<Self> {
         let mut operation = ffi::BRepAlgoAPI_Fuse_ctor(&self.0, &other.0);
         Self::from_occt(operation.pin_mut().Shape())
     }
 
     /// Return this `Region` without the area it shares with another.
-    pub(crate) fn subtract(&self, other: &Self) -> Option<Self> {
+    fn subtract(&self, other: &Self) -> Option<Self> {
         let mut operation = ffi::BRepAlgoAPI_Cut_ctor(&self.0, &other.0);
         Self::from_occt(operation.pin_mut().Shape())
     }
