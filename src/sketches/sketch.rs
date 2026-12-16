@@ -339,7 +339,7 @@ impl PartialEq for Sketch {
                 (occt_area(&intersection) - self.area()).abs().value < 1e-7
                     && (occt_area(&intersection) - other.area()).abs().value < 1e-7
             }
-            Err(_) => true,
+            Err(_) => self.is_empty() && other.is_empty(),
         }
     }
 }
@@ -887,5 +887,12 @@ mod tests {
             sketch.rotate_around(point!(0, 0), 180.deg()),
             stadium().move_to(point!(-3.m(), -1.m()))
         );
+    }
+
+    #[test]
+    fn ne_same_center_without_overlap() {
+        let ring = Circle::from_radius(2.m()).subtract(&Circle::from_radius(1.m()));
+        let disc = Circle::from_radius(0.5.m());
+        assert_ne!(ring, disc)
     }
 }
