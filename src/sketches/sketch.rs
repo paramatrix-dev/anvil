@@ -365,6 +365,12 @@ fn edges_to_occt(edges: &[Edge], plane: Plane) -> Result<UniquePtr<ffi::TopoDS_S
     Ok(ffi::TopoDS_Shape_to_owned(ffi::cast_face_to_shape(face)))
 }
 
+/// Return the shape only if it contains at least one face.
+fn non_empty(occt: UniquePtr<ffi::TopoDS_Shape>) -> Option<UniquePtr<ffi::TopoDS_Shape>> {
+    let has_face = ffi::TopExp_Explorer_ctor(&occt, ffi::TopAbs_ShapeEnum::TopAbs_FACE).More();
+    if has_face { Some(occt) } else { None }
+}
+
 fn occt_area(occt: &ffi::TopoDS_Shape) -> Area {
     let mut gprops = ffi::GProp_GProps_ctor();
     ffi::BRepGProp_SurfaceProperties(occt, gprops.pin_mut());
@@ -413,12 +419,7 @@ impl SketchAction {
             SketchAction::Intersect(other) => match (sketch, other.to_occt(plane).ok()) {
                 (Some(self_shape), Some(other_shape)) => {
                     let mut operation = ffi::BRepAlgoAPI_Common_ctor(&self_shape, &other_shape);
-                    let new_shape = ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape());
-                    if occt_area(&new_shape) == Area::new::<square_meter>(0.) {
-                        None
-                    } else {
-                        Some(new_shape)
-                    }
+                    non_empty(ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape()))
                 }
                 _ => None,
             },
@@ -470,7 +471,7 @@ impl SketchAction {
                 (Some(sketch), None) => Some(sketch),
                 (Some(self_shape), Some(other_shape)) => {
                     let mut operation = ffi::BRepAlgoAPI_Cut_ctor(&self_shape, &other_shape);
-                    Some(ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape()))
+                    non_empty(ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape()))
                 }
             },
         }
@@ -894,5 +895,18 @@ mod tests {
         let ring = Circle::from_radius(2.m()).subtract(&Circle::from_radius(1.m()));
         let disc = Circle::from_radius(0.5.m());
         assert_ne!(ring, disc)
+    }
+
+    #[test]
+    fn subtract_everything() {
+        let square = Square::from_size(1.m());
+        let difference = square.subtract(&square);
+        assert_eq!(area(&difference), 0.);
+        assert!(difference.is_empty());
+        assert_eq!(difference, Sketch::empty());
+        assert_eq!(
+            difference.extrude(Plane::xy(), 1.m()),
+            Err(Error::EmptySketch)
+        );
     }
 }
