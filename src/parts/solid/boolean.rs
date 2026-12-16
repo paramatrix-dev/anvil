@@ -1,6 +1,6 @@
 use crate::{Plane, faces::Surface, sketches::Region};
 
-use super::{Curve, Solid, section::Beside};
+use super::{Curve, Solid, chart::Chart, section::Beside};
 
 /// The ways to combine two solids.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,8 +56,8 @@ fn combine(first: &Solid, second: &Solid, operation: Operation) -> Option<Solid>
     for face in first.faces() {
         let (plane, region) = first.flat_region(face)?;
         // above a face is outside of its own solid and below is inside
-        let above = second.section(plane, Beside::Above);
-        let below = second.section(plane, Beside::Below);
+        let above = second.section(&Chart::Plane(plane), Beside::Above).ok()?;
+        let below = second.section(&Chart::Plane(plane), Beside::Below).ok()?;
         let kept = match operation {
             Operation::Add => without(Some(region), above),
             Operation::Subtract => without(Some(region), below),
@@ -68,8 +68,8 @@ fn combine(first: &Solid, second: &Solid, operation: Operation) -> Option<Solid>
 
     for face in second.faces() {
         let (plane, region) = second.flat_region(face)?;
-        let above = first.section(plane, Beside::Above);
-        let below = first.section(plane, Beside::Below);
+        let above = first.section(&Chart::Plane(plane), Beside::Above).ok()?;
+        let below = first.section(&Chart::Plane(plane), Beside::Below).ok()?;
         let kept = match operation {
             Operation::Add => without(without(Some(region), above), below),
             Operation::Subtract | Operation::Intersect => {

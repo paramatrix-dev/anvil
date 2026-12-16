@@ -45,6 +45,29 @@ impl Region {
         }
     }
 
+    /// Construct a `Region` from pieces of its boundary like [`Region::from_pieces`], where the
+    /// region does not continue beyond a frame that surrounds all pieces.
+    ///
+    /// If the pieces only describe holes, the region is everything else within the frame.
+    pub(crate) fn from_pieces_within(pieces: Vec<Segment>, frame: Vec<Segment>) -> Option<Self> {
+        let mut region = Self::from_pieces(pieces)?;
+        let has_hole_without_area = region.0.iter().enumerate().any(|(index, hole)| {
+            let on_hole = hole.0[0].midpoint();
+            let surrounding: i32 = region
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, other)| other.winding_number(on_hole))
+                .sum();
+            hole.signed_area().is_sign_negative() && surrounding <= 0
+        });
+        if has_hole_without_area {
+            region.0.push(Loop(frame));
+        }
+        Some(region)
+    }
+
     /// Construct a `Region` from closed boundaries, which run counter-clockwise around areas and
     /// clockwise around holes.
     pub(crate) fn from_boundaries(boundaries: Vec<Vec<Segment>>) -> Option<Self> {

@@ -60,7 +60,7 @@ pub(super) fn traces(first: &Surface, second: &Surface) -> Result<Vec<Trace>, Un
 }
 
 /// Return the direction perpendicular to two directions or `None` if they are parallel.
-fn across(first: Dir<3>, second: Dir<3>) -> Option<Dir<3>> {
+pub(super) fn across(first: Dir<3>, second: Dir<3>) -> Option<Dir<3>> {
     let ([ax, ay, az], [bx, by, bz]) = (first.components(), second.components());
     let cross = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
     let size = cross.iter().map(|c| c * c).sum::<f64>().sqrt();
