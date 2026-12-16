@@ -76,7 +76,32 @@ pub(super) fn roots(function: impl Fn(f64) -> f64, from: f64, to: f64, tolerance
 
     found.sort_by(f64::total_cmp);
     found.dedup_by(|a, b| (*a - *b).abs() <= (high - low) * 1e-12);
-    found
+    // where the function hardly gets beyond zero between two positions, it only touches it
+    let mut merged: Vec<f64> = vec![];
+    for position in found {
+        match merged.last_mut() {
+            Some(last) if function((*last + position) / 2.).abs() <= tolerance => {
+                *last = (*last + position) / 2.;
+            }
+            _ => merged.push(position),
+        }
+    }
+    // the same holds between a position and a limit
+    let is_at = |limit: f64, position: f64| {
+        function((limit + position) / 2.).abs() <= tolerance && function(limit).abs() <= tolerance
+    };
+    if let Some(first) = merged.first_mut()
+        && is_at(low, *first)
+    {
+        *first = low;
+    }
+    if let Some(last) = merged.last_mut()
+        && is_at(high, *last)
+    {
+        *last = high;
+    }
+    merged.dedup();
+    merged
 }
 
 /// Return the position between two positions with values of different signs where a function
@@ -98,22 +123,29 @@ fn crossing(function: &impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
     (low + high) / 2.
 }
 
-/// Return the position between two limits where a function with a single valley is lowest,
-/// together with its value there.
+/// Return the position between two limits where a smooth function with a single valley is
+/// lowest, together with its value there.
 fn minimum(function: impl Fn(f64) -> f64, from: f64, to: f64) -> (f64, f64) {
-    let ratio = (5f64.sqrt() - 1.) / 2.;
-    let (mut low, mut high) = (from, to);
-    let mut inner = (high - (high - low) * ratio, low + (high - low) * ratio);
-    let mut values = (function(inner.0), function(inner.1));
-    for _ in 0..80 {
-        if values.0 < values.1 {
-            high = inner.1;
-            inner = (high - (high - low) * ratio, inner.0);
-            values = (function(inner.0), values.0);
+    // the values around the lowest position hardly differ, so it is found where the function
+    // stops falling instead, which is where values at a distance to both sides are the same
+    let reach = (to - from) * 1e-3;
+    let rise = |position: f64| function(position + reach) - function(position - reach);
+    let (mut low, mut high) = (from + reach, to - reach);
+    if rise(low) >= 0. {
+        return (from, function(from));
+    }
+    if rise(high) <= 0. {
+        return (to, function(to));
+    }
+    for _ in 0..100 {
+        let middle = (low + high) / 2.;
+        if middle <= low || middle >= high {
+            break;
+        }
+        if rise(middle) > 0. {
+            high = middle;
         } else {
-            low = inner.0;
-            inner = (inner.1, low + (high - low) * ratio);
-            values = (values.1, function(inner.1));
+            low = middle;
         }
     }
     let lowest = (low + high) / 2.;
@@ -478,7 +510,7 @@ mod tests {
 
     #[test]
     fn roots_between_two_steps() {
-        let found = roots(|x| (x - 0.5) * (x - 0.5001), 0., 1., 1e-9);
+        let found = roots(|x| (x - 0.5) * (x - 0.5001), 0., 1., 1e-12);
         assert_eq!(found.len(), 2);
         assert_relative_eq!(found[0], 0.5, max_relative = 1e-9);
         assert_relative_eq!(found[1], 0.5001, max_relative = 1e-9);
@@ -488,11 +520,29 @@ mod tests {
     fn roots_where_zero_is_only_touched() {
         let found = roots(|x| (x - 0.3) * (x - 0.3), 0., 1., 1e-9);
         assert_eq!(found.len(), 1);
-        assert_relative_eq!(found[0], 0.3, max_relative = 1e-6);
+        assert_relative_eq!(found[0], 0.3, max_relative = 1e-12);
+        let found = roots(|x| 1. - (x - 0.7).cos(), 0., 1., 1e-9);
+        assert_eq!(found.len(), 1);
+        assert_relative_eq!(found[0], 0.7, max_relative = 1e-11);
         assert_eq!(
             roots(|x| (x - 0.3) * (x - 0.3) + 1e-6, 0., 1., 1e-9),
             vec![]
         );
+    }
+
+    #[test]
+    fn roots_that_are_almost_the_same_count_once() {
+        let found = roots(|x| (x - 0.3) * (x - 0.3) - 1e-12, 0., 1., 1e-9);
+        assert_eq!(found.len(), 1);
+        assert_relative_eq!(found[0], 0.3, max_relative = 1e-9);
+    }
+
+    #[test]
+    fn roots_next_to_a_limit_where_the_function_is_almost_zero_are_at_the_limit() {
+        let found = roots(|x| x * x - 1e-12, 0., 1., 1e-9);
+        assert_eq!(found, vec![0.]);
+        let found = roots(|x| (x - 1.) * (x - 1.) - 1e-12, 0., 1., 1e-9);
+        assert_eq!(found, vec![1.]);
     }
 
     #[test]

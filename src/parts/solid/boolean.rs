@@ -696,6 +696,65 @@ mod tests {
     }
 
     #[test]
+    fn volumes_add_up_for_tilted_solids_that_meet_in_edges_and_corners() {
+        let rod = cylinder(1., -1., 1.);
+        let thin = cylinder(0.5, -0.75, 0.75);
+        let cases = [
+            // the axis passes through an edge of the block
+            (block(), &thin, 15., [-1., 0., 1.]),
+            (block(), &rod, 45., [0.5, 0., 0.5]),
+            // the ends of the cylinder touch the top of the block
+            (block(), &rod, 45., [0., 0., 1.]),
+            (block(), &rod, 15., [0., 0., 0.5]),
+            (rod.clone(), &rod, 45., [0.5, 0., 1.]),
+            (rod.clone(), &rod, 45., [-1., 0., 0.]),
+        ];
+        for (first, second, angle, [x, y, z]) in cases {
+            let moved = second
+                .rotated_around(Axis::<3>::y(), angle.deg())
+                .translated(point!(x.m(), y.m(), z.m()));
+            assert!(first.intersect(&moved).is_ok());
+            assert_volumes_add_up(&first, &moved, &format!("{angle} at {x}, {y}, {z}"));
+        }
+    }
+
+    #[test]
+    #[ignore = "takes minutes without optimizations"]
+    fn volumes_add_up_for_tilted_solids_in_many_positions() {
+        let fixed = [
+            ("block", block()),
+            ("cylinder", cylinder(1., -1., 1.)),
+            ("sphere", sphere(1., 0.)),
+        ];
+        let moving = [
+            ("block", cuboid([-0.5; 3], [0.5; 3])),
+            ("cylinder", cylinder(0.5, -0.75, 0.75)),
+            ("same cylinder", cylinder(1., -1., 1.)),
+            ("long cylinder", cylinder(1., -3., 3.)),
+        ];
+        let mut supported = 0;
+        for (name, first) in &fixed {
+            for (other_name, second) in &moving {
+                for angle in [15., 45., 90.] {
+                    for x in [-1., 0., 0.5] {
+                        for z in [0., 0.5, 1.] {
+                            let moved = second
+                                .rotated_around(Axis::<3>::y(), angle.deg())
+                                .translated(point!(x.m(), 0.m(), z.m()));
+                            let case = format!("{name}, {other_name} by {angle} at {x}, 0, {z}");
+                            if first.intersect(&moved) != Err(Failure::Unsupported) {
+                                supported += 1;
+                            }
+                            assert_volumes_add_up(first, &moved, &case);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(supported > 100);
+    }
+
+    #[test]
     fn crossing_cylinders_at_millimeter_scale() {
         let upright = Solid::cylinder(1.mm(), 6.mm()).unwrap();
         let lying = upright.rotated_around(Axis::<3>::x(), 90.deg());

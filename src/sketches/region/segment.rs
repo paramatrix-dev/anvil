@@ -194,10 +194,16 @@ impl<B: Bend> Segment<B> {
         match &mut self {
             Self::Line { start, .. } | Self::Arc { start, .. } => *start = new_start,
             Self::Bent {
-                start, bend, from, ..
+                start,
+                bend,
+                from,
+                to,
+                ..
             } => {
+                // of all positions of the point, the one within the segment
+                let middle = (*from + *to) / 2.;
                 *start = new_start;
-                *from = bend.position_of(new_start, *from).unwrap_or(*from);
+                *from = bend.position_of(new_start, middle).unwrap_or(*from);
             }
         }
         self
@@ -206,9 +212,16 @@ impl<B: Bend> Segment<B> {
     pub(crate) fn with_end(mut self, new_end: Point<2>) -> Self {
         match &mut self {
             Self::Line { end, .. } | Self::Arc { end, .. } => *end = new_end,
-            Self::Bent { end, bend, to, .. } => {
+            Self::Bent {
+                end,
+                bend,
+                from,
+                to,
+                ..
+            } => {
+                let middle = (*from + *to) / 2.;
                 *end = new_end;
-                *to = bend.position_of(new_end, *to).unwrap_or(*to);
+                *to = bend.position_of(new_end, middle).unwrap_or(*to);
             }
         }
         self
