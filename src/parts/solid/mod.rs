@@ -3,6 +3,7 @@
 mod extrude;
 mod measure;
 mod primitives;
+mod tessellate;
 mod transform;
 
 use uom::si::{angle::radian, f64::Area};

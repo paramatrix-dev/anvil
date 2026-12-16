@@ -222,7 +222,7 @@ fn share_of_sphere(face: &SolidFace, center: Point<3>, radius: Length) -> Share 
 
 /// Return two directions that are perpendicular to a direction and to each other, so that the
 /// three of them form a right-handed coordinate system with the given direction as its z-axis.
-fn perpendicular_directions(normal: Dir<3>) -> Option<(Dir<3>, Dir<3>)> {
+pub(super) fn perpendicular_directions(normal: Dir<3>) -> Option<(Dir<3>, Dir<3>)> {
     let [x, y, z] = normal.components();
     let helper = if x.abs() < 0.9 {
         [1., 0., 0.]
