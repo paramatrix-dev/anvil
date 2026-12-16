@@ -34,7 +34,7 @@ mod tests {
     use approx::assert_relative_eq;
     use uom::si::volume::cubic_meter;
 
-    use crate::{Cube, Cuboid, Cylinder, IntoLength, Part, Sphere, point};
+    use crate::{Cube, Cuboid, Cylinder, Error, IntoLength, Part, Sphere, point};
 
     fn volume(part: &Part) -> f64 {
         part.volume().get::<cubic_meter>()
@@ -113,5 +113,11 @@ mod tests {
         let cube = Cube::from_size(1.m());
         assert_eq!(cube.subtract(&Part::empty()), cube);
         assert_eq!(Part::empty().subtract(&cube), Part::empty());
+    }
+    #[test]
+    fn subtracting_everything_gives_empty_part() {
+        let cube = Cube::from_size(1.m());
+        assert_eq!(cube.subtract(&cube), Part::empty());
+        assert_eq!(cube.subtract(&cube).center(), Err(Error::EmptyPart));
     }
 }

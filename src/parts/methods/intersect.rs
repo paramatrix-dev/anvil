@@ -120,4 +120,15 @@ mod tests {
         assert_eq!(cube.intersect(&Part::empty()), Part::empty());
         assert_eq!(Part::empty().intersect(&cube), Part::empty());
     }
+    #[test]
+    fn disjoint_parts_give_empty_part() {
+        assert_eq!(
+            unit_cube_at(0., 0., 0.).intersect(&unit_cube_at(5., 5., 5.)),
+            Part::empty()
+        );
+        assert_eq!(
+            unit_cube_at(0., 0., 0.).intersect(&unit_cube_at(1., 0., 0.)),
+            Part::empty()
+        );
+    }
 }
