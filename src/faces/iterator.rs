@@ -81,7 +81,29 @@ impl From<&Part> for FaceIterator {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
+
+    use approx::assert_relative_eq;
+
     use super::*;
+    use crate::{Cylinder, IntoLength, RenderMesh};
+
+    #[test]
+    fn len_matches_iterated_faces() {
+        let cylinder = Cylinder::from_radius(1.m(), 2.m());
+        assert_eq!(cylinder.faces().len(), 3);
+        assert_eq!(cylinder.faces().count(), 3);
+    }
+
+    #[test]
+    fn faces_cover_whole_surface() {
+        let cylinder = Cylinder::from_radius(1.m(), 2.m());
+        let total_area: f64 = cylinder
+            .faces()
+            .map(|face| RenderMesh::try_from((face, 1.mm())).unwrap().area())
+            .sum();
+        assert_relative_eq!(total_area, 6. * PI, max_relative = 1e-2);
+    }
 
     #[test]
     fn empty() {

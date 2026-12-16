@@ -24,7 +24,7 @@ impl Plane {
     /// coordinate system to the global coordinate system. If the two axes are not orthogonal,
     /// an `Err(Error::VectorsNotOrthogonal)` is returned.
     pub fn new(origin: Point<3>, x_dir: Dir<3>, y_dir: Dir<3>) -> Result<Self, Error> {
-        let axes_are_orthogonal = x_dir.dot(y_dir) < 1e-9;
+        let axes_are_orthogonal = x_dir.dot(y_dir).abs() < 1e-9;
         if !axes_are_orthogonal {
             return Err(Error::VectorsNotOrthogonal(x_dir, y_dir));
         }
@@ -58,5 +58,34 @@ impl Plane {
     /// Return the `Axis::<3>` that is orthogonal to this plane and crosses its origin.
     pub fn normal_axis(&self) -> Axis<3> {
         (self.origin(), self.normal()).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{IntoLength, dir, point};
+
+    #[test]
+    fn new_with_orthogonal_axes() {
+        let plane = Plane::new(point!(1.m(), 2.m(), 3.m()), dir!(0, 1, 0), dir!(0, 0, 1)).unwrap();
+        assert_eq!(plane.origin(), point!(1.m(), 2.m(), 3.m()));
+        assert_eq!(plane.normal(), dir!(1, 0, 0));
+    }
+
+    #[test]
+    fn new_with_acute_axes() {
+        assert_eq!(
+            Plane::new(point!(0, 0, 0), dir!(1, 0, 0), dir!(1, 1, 0)),
+            Err(Error::VectorsNotOrthogonal(dir!(1, 0, 0), dir!(1, 1, 0)))
+        )
+    }
+
+    #[test]
+    fn new_with_obtuse_axes() {
+        assert_eq!(
+            Plane::new(point!(0, 0, 0), dir!(1, 0, 0), dir!(-1, 1, 0)),
+            Err(Error::VectorsNotOrthogonal(dir!(1, 0, 0), dir!(-1, 1, 0)))
+        )
     }
 }

@@ -1,4 +1,4 @@
-use core::f64;
+use core::f64::consts::TAU;
 
 use cxx::UniquePtr;
 use opencascade_sys::ffi;
@@ -98,7 +98,7 @@ impl Edge {
                     cross1 * cross2 >= 0.0
                 };
                 if !is_mid_on_arc {
-                    angle = f64::consts::TAU - angle;
+                    angle = TAU - angle;
                 }
 
                 Length::new::<meter>(r * angle)

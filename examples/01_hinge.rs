@@ -1,6 +1,6 @@
 use anvil::{Axis, Cylinder, IntoAngle, IntoLength, Part, Path, Plane, point};
 
-fn construct() -> Part {
+pub fn construct() -> Part {
     let thickness = 1.m();
     let depth = 7.m();
     let mount_distance = 7.m();
@@ -8,7 +8,6 @@ fn construct() -> Part {
     let hinge_radius = 2.5.m();
 
     let hinge_outer_radius = hinge_radius + thickness;
-    let total_height = hinge_outer_radius + 2. * thickness;
 
     let part = Path::at(point!(0, 0))
         .line_by(0.m(), thickness)
@@ -23,7 +22,7 @@ fn construct() -> Part {
         .close()
         .extrude(Plane::yz(), depth)
         .unwrap()
-        .move_to(point!(thickness / 4., 0.m(), total_height / 2.));
+        .move_by(-depth / 2., -(mount_distance + thickness), 0.m());
 
     let hinge_hole = Cylinder::from_radius(hinge_radius, depth + thickness)
         .rotate_around(Axis::<3>::y(), 90.deg())

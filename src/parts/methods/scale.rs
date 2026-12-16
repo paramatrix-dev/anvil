@@ -29,3 +29,33 @@ impl Part {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{Cuboid, IntoLength, Part, Sphere, point};
+
+    #[test]
+    fn center_stays_in_place() {
+        let cuboid = Cuboid::from_corners(point!(0, 0, 0), point!(2.m(), 2.m(), 2.m()));
+        assert_eq!(
+            cuboid.scale(0.5),
+            Cuboid::from_corners(
+                point!(0.5.m(), 0.5.m(), 0.5.m()),
+                point!(1.5.m(), 1.5.m(), 1.5.m())
+            )
+        )
+    }
+
+    #[test]
+    fn curved_part() {
+        assert_eq!(
+            Sphere::from_radius(1.m()).scale(3.),
+            Sphere::from_radius(3.m())
+        )
+    }
+
+    #[test]
+    fn empty() {
+        assert_eq!(Part::empty().scale(2.), Part::empty())
+    }
+}

@@ -18,8 +18,12 @@ impl PartialEq for Part {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
+
     use super::*;
-    use crate::{Cuboid, IntoLength, Sphere};
+    use crate::{
+        Axis, Circle, Cube, Cuboid, Cylinder, IntoAngle, IntoLength, Plane, Sphere, point,
+    };
 
     #[test]
     fn eq_both_none() {
@@ -52,5 +56,45 @@ mod tests {
         let sphere1 = Sphere::from_radius(1.m());
         let sphere2 = Sphere::from_radius(2.m());
         assert_ne!(sphere1, sphere2)
+    }
+    #[test]
+    fn neq_same_volume_different_position() {
+        let cuboid1 = Cuboid::from_corners(point!(0, 0, 0), point!(1.m(), 1.m(), 1.m()));
+        let cuboid2 =
+            Cuboid::from_corners(point!(0.1.m(), 0.m(), 0.m()), point!(1.1.m(), 1.m(), 1.m()));
+        assert_ne!(cuboid1, cuboid2)
+    }
+
+    #[test]
+    fn neq_same_volume_different_shape() {
+        let cube = Cube::from_size(1.m());
+        let sphere = Sphere::from_radius(f64::cbrt(3. / (4. * PI)).m());
+        assert!((cube.volume() - sphere.volume()).abs().value < 1e-9);
+        assert_ne!(cube, sphere)
+    }
+
+    #[test]
+    fn neq_disjoint() {
+        let cuboid1 = Cuboid::from_corners(point!(0, 0, 0), point!(1.m(), 1.m(), 1.m()));
+        let cuboid2 =
+            Cuboid::from_corners(point!(5.m(), 0.m(), 0.m()), point!(6.m(), 1.m(), 1.m()));
+        assert_ne!(cuboid1, cuboid2)
+    }
+
+    #[test]
+    fn eq_same_shape_built_differently() {
+        let extruded = Circle::from_radius(1.m())
+            .extrude(Plane::xy(), 2.m())
+            .unwrap();
+        let primitive = Cylinder::from_radius(1.m(), 2.m())
+            .move_to(point!(0.m(), 0.m(), 1.m()))
+            .rotate_around(Axis::<3>::z(), 30.deg());
+        assert_eq!(extruded, primitive)
+    }
+
+    #[test]
+    fn eq_sphere_rotated_around_its_center() {
+        let sphere = Sphere::from_radius(1.m());
+        assert_eq!(sphere.rotate_around(Axis::<3>::x(), 37.deg()), sphere)
     }
 }

@@ -7,6 +7,7 @@ mod length;
 mod path;
 mod plane;
 mod point;
+mod round;
 
 pub use angle::{Angle, IntoAngle};
 pub use axis::Axis;
@@ -17,3 +18,4 @@ pub use length::{IntoLength, Length, is_zero};
 pub use path::Path;
 pub use plane::Plane;
 pub use point::Point;
+pub(crate) use round::round;

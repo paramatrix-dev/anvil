@@ -5,6 +5,9 @@ use crate::Dir;
 /// The errors that can occurr.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
+    /// Occurs when a `Sketch` consisting of multiple separate areas is converted to a single `Face`.
+    DisjointSketch,
+
     /// Occurs when a function that requires a non-empty `Part` is called on an empty one.
     EmptyPart,
 
