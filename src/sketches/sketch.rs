@@ -355,8 +355,9 @@ impl PartialEq for Sketch {
 
         match self.intersect(other).to_occt(Plane::xy()) {
             Ok(intersection) => {
-                (occt_area(&intersection) - self.area()).abs().value < 1e-7
-                    && (occt_area(&intersection) - other.area()).abs().value < 1e-7
+                let intersection_area = occt_area(&intersection);
+                (intersection_area - self.area()).abs() < intersection_area * 1e-7
+                    && (intersection_area - other.area()).abs() < intersection_area * 1e-7
             }
             Err(_) => self.is_empty() && other.is_empty(),
         }
@@ -977,5 +978,14 @@ mod tests {
             sketch.to_face(Plane::xy()),
             Err(Error::DisjointSketch)
         ))
+    }
+    #[test]
+    fn ne_small_sketches() {
+        assert_ne!(Square::from_size(0.1.mm()), Square::from_size(0.2.mm()))
+    }
+
+    #[test]
+    fn eq_small_sketches() {
+        assert_eq!(Square::from_size(0.1.mm()), Square::from_size(0.1.mm()))
     }
 }
