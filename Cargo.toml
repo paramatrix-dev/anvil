@@ -45,3 +45,7 @@ uom = "0.37.0"
 
 [dev-dependencies]
 tempdir = "0.3.7"
+
+# Geometry is slow without any optimization, which is most noticeable in the tests.
+[profile.dev.package.anvil]
+opt-level = 1
