@@ -1,6 +1,6 @@
 use anvil::{Axis, Cuboid, Cylinder, IntoLength, Part, point};
 
-fn construct() -> Part {
+pub fn construct() -> Part {
     let block_width = 16.mm();
     let block_height = 9.6.mm();
     let stud_height = 11.2.mm() - block_height;

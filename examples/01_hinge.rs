@@ -1,6 +1,6 @@
 use anvil::{Axis, Cylinder, IntoAngle, IntoLength, Part, Path, Plane, point};
 
-fn construct() -> Part {
+pub fn construct() -> Part {
     let thickness = 1.m();
     let depth = 7.m();
     let mount_distance = 7.m();
