@@ -1,5 +1,6 @@
 //! The boundary representation of a `Part`.
 
+mod assemble;
 mod extrude;
 mod measure;
 mod primitives;
