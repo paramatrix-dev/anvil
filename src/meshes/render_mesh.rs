@@ -275,9 +275,59 @@ mod tests {
 
     use approx::{assert_abs_diff_eq, assert_relative_eq};
 
-    use crate::{Axis, Circle, Cube, IntoAngle, IntoLength, Path, Plane, Rectangle, dir, point};
+    use crate::{
+        Axis, Circle, Cube, Cylinder, IntoAngle, IntoLength, Path, Plane, Rectangle, Sphere,
+        Square, dir, point,
+    };
 
     use super::*;
+
+    fn coordinates(point: Point<3>) -> [f64; 3] {
+        [
+            point.x().get::<meter>(),
+            point.y().get::<meter>(),
+            point.z().get::<meter>(),
+        ]
+    }
+
+    /// Assert properties every mesh must have, no matter how it is triangulated.
+    fn assert_mesh_is_consistent(mesh: &RenderMesh) {
+        let point_count = mesh.points().len();
+        assert!(point_count > 0);
+        assert_eq!(mesh.normals().len(), point_count);
+        assert_eq!(mesh.uvs().len(), point_count);
+        for triangle in mesh.indices() {
+            assert!(triangle.iter().all(|&index| index < point_count));
+            assert!(triangle[0] != triangle[1] && triangle[1] != triangle[2]);
+        }
+        for uv in mesh.uvs() {
+            assert!(uv.iter().all(|c| (-1e-9..=1. + 1e-9).contains(c)));
+        }
+    }
+
+    /// Assert that normals point away from the origin and triangles are wound counter-clockwise
+    /// when viewed from outside. Only valid for convex shapes that contain the origin.
+    fn assert_mesh_faces_outward(mesh: &RenderMesh) {
+        for (point, normal) in mesh.points().iter().zip(mesh.normals()) {
+            let [x, y, z] = coordinates(*point);
+            assert!(x * normal.x() + y * normal.y() + z * normal.z() > 0.);
+        }
+        for triangle in mesh.indices() {
+            let [a, b, c] = triangle.map(|index| coordinates(mesh.points()[index]));
+            let edge1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let edge2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let cross = [
+                edge1[1] * edge2[2] - edge1[2] * edge2[1],
+                edge1[2] * edge2[0] - edge1[0] * edge2[2],
+                edge1[0] * edge2[1] - edge1[1] * edge2[0],
+            ];
+            let normal = mesh.normals()[triangle[0]];
+            // zero-area triangles (e.g. at the poles of a sphere) are tolerated
+            assert!(
+                cross[0] * normal.x() + cross[1] * normal.y() + cross[2] * normal.z() >= -1e-12
+            );
+        }
+    }
 
     #[test]
     fn triangle() {
@@ -445,5 +495,77 @@ mod tests {
                 dir!(0, 0, 1),
             ]
         )
+    }
+    #[test]
+    fn cube_faces_outward() {
+        let mesh = RenderMesh::try_from(Cube::from_size(2.m())).unwrap();
+        assert_mesh_is_consistent(&mesh);
+        assert_mesh_faces_outward(&mesh);
+        assert_eq!(mesh.indices().len(), 12);
+        assert_relative_eq!(mesh.area(), 24., max_relative = 1e-9);
+    }
+
+    #[test]
+    fn sphere() {
+        let mesh = RenderMesh::try_from((Sphere::from_radius(1.m()), 1.mm())).unwrap();
+        assert_mesh_is_consistent(&mesh);
+        assert_mesh_faces_outward(&mesh);
+        assert_relative_eq!(mesh.area(), 4. * f64::consts::PI, max_relative = 1e-2);
+        for (point, normal) in mesh.points().iter().zip(mesh.normals()) {
+            let [x, y, z] = coordinates(*point);
+            assert_abs_diff_eq!(*normal, Dir::try_from([x, y, z]).unwrap(), epsilon = 1e-6);
+        }
+    }
+
+    #[test]
+    fn cylinder() {
+        let mesh = RenderMesh::try_from((Cylinder::from_radius(1.m(), 2.m()), 1.mm())).unwrap();
+        assert_mesh_is_consistent(&mesh);
+        assert_mesh_faces_outward(&mesh);
+        assert_relative_eq!(mesh.area(), 6. * f64::consts::PI, max_relative = 1e-2);
+    }
+
+    #[test]
+    fn finer_tolerance_gives_better_mesh() {
+        let sphere = Sphere::from_radius(1.m());
+        let sphere_area = 4. * f64::consts::PI;
+        let coarse = RenderMesh::try_from((sphere.clone(), 0.1.m())).unwrap();
+        let fine = RenderMesh::try_from((sphere, 0.1.mm())).unwrap();
+        assert!(fine.indices().len() > coarse.indices().len());
+        assert!((fine.area() - sphere_area).abs() < (coarse.area() - sphere_area).abs());
+    }
+
+    #[test]
+    fn part_with_hole() {
+        let part = Cube::from_size(2.m()).subtract(&Cylinder::from_radius(0.5.m(), 4.m()));
+        let mesh = RenderMesh::try_from((part, 1.mm())).unwrap();
+        let cube_area = 24.;
+        let removed_discs = 2. * f64::consts::PI * 0.25;
+        let hole_wall = 2. * f64::consts::PI * 0.5 * 2.;
+        assert_mesh_is_consistent(&mesh);
+        assert_relative_eq!(
+            mesh.area(),
+            cube_area - removed_discs + hole_wall,
+            max_relative = 1e-2
+        );
+    }
+
+    #[test]
+    fn face_on_yz_plane() {
+        let face = Square::from_size(2.m()).to_face(Plane::yz()).unwrap();
+        let mesh = RenderMesh::try_from(face).unwrap();
+        assert_mesh_is_consistent(&mesh);
+        assert_relative_eq!(mesh.area(), 4., max_relative = 1e-9);
+        for (point, normal) in mesh.points().iter().zip(mesh.normals()) {
+            assert_abs_diff_eq!(point.x().get::<meter>(), 0., epsilon = 1e-9);
+            assert_relative_eq!(normal.x().abs(), 1., max_relative = 1e-9);
+        }
+    }
+
+    #[test]
+    fn empty_part() {
+        let mesh = RenderMesh::try_from(Part::empty()).unwrap();
+        assert!(mesh.points().is_empty());
+        assert!(mesh.indices().is_empty());
     }
 }
