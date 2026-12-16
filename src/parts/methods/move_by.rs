@@ -23,3 +23,25 @@ impl Part {
         self.move_to(center + point!(dx, dy, dz))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{Cuboid, IntoLength, Part, point};
+
+    #[test]
+    fn part_not_centered_at_origin() {
+        let cube = Cuboid::from_corners(point!(0, 0, 0), point!(1.m(), 1.m(), 1.m()));
+        assert_eq!(
+            cube.move_by(0.25.m(), 0.m(), 0.m()),
+            Cuboid::from_corners(
+                point!(0.25.m(), 0.m(), 0.m()),
+                point!(1.25.m(), 1.m(), 1.m())
+            )
+        )
+    }
+
+    #[test]
+    fn empty() {
+        assert_eq!(Part::empty().move_by(1.m(), 1.m(), 1.m()), Part::empty())
+    }
+}

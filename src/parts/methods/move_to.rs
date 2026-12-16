@@ -60,4 +60,11 @@ mod tests {
             Cuboid::from_dim(2.m(), 1.m(), 1.m())
         )
     }
+    #[test]
+    fn empty() {
+        assert_eq!(
+            Part::empty().move_to(point!(1.m(), 1.m(), 1.m())),
+            Part::empty()
+        )
+    }
 }

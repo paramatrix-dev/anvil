@@ -43,7 +43,7 @@ fn round(x: f64, n_digits: u8) -> f64 {
 }
 #[cfg(test)]
 mod tests {
-    use crate::{Cuboid, IntoLength, point};
+    use crate::{Cuboid, Error, IntoLength, Part, point};
 
     #[test]
     fn centre_at_origin() {
@@ -55,5 +55,9 @@ mod tests {
     fn centre_not_at_origin() {
         let cuboid = Cuboid::from_corners(point!(0, 0, 0), point!(2.m(), 2.m(), 2.m()));
         assert_eq!(cuboid.center(), Ok(point!(1.m(), 1.m(), 1.m())))
+    }
+    #[test]
+    fn empty() {
+        assert_eq!(Part::empty().center(), Err(Error::EmptyPart))
     }
 }

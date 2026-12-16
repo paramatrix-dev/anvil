@@ -38,3 +38,16 @@ impl Part {
         new_part
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{IntoLength, Part, point};
+
+    #[test]
+    fn empty() {
+        assert_eq!(
+            Part::empty().linear_pattern(point!(1.m(), 0.m(), 0.m()), 4),
+            Part::empty()
+        )
+    }
+}

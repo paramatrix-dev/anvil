@@ -26,3 +26,34 @@ impl Part {
         new_shape
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use approx::assert_relative_eq;
+    use uom::si::volume::cubic_meter;
+
+    use crate::{Axis, Cuboid, IntoLength, Part, point};
+
+    #[test]
+    fn instances_do_not_overlap() {
+        let cube = Cuboid::from_corners(
+            point!(2.m(), -0.5.m(), 0.m()),
+            point!(3.m(), 0.5.m(), 1.m()),
+        );
+        let pattern = cube.circular_pattern(Axis::<3>::z(), 12);
+        assert_relative_eq!(
+            pattern.volume().get::<cubic_meter>(),
+            12.,
+            max_relative = 1e-9
+        );
+        assert_eq!(pattern.faces().len(), 72);
+    }
+
+    #[test]
+    fn empty() {
+        assert_eq!(
+            Part::empty().circular_pattern(Axis::<3>::z(), 4),
+            Part::empty()
+        )
+    }
+}
