@@ -47,6 +47,17 @@ impl Region {
         }
     }
 
+    /// Return this `Region` as it appears from the other side of its plane, in coordinates
+    /// whose x- and y-axis are swapped.
+    pub(crate) fn seen_from_behind(&self) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|l| Loop(l.0.iter().rev().map(Segment::seen_from_behind).collect()))
+                .collect(),
+        )
+    }
+
     /// Return the pieces of an infinite line that are inside this `Region`, in the direction of
     /// the line.
     ///
