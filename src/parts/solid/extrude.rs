@@ -1,7 +1,8 @@
 use uom::si::length::meter;
 
 use crate::{
-    Length, Plane, backend::Area, core::tolerance::COINCIDENCE, faces::Surface, sketches::Segment,
+    Angle, Length, Plane, backend::Area, core::tolerance::COINCIDENCE, faces::Surface,
+    sketches::Segment,
 };
 
 use super::{Curve, EdgeId, EdgeUse, Solid, SolidEdge, SolidFace, VertexId};
@@ -26,7 +27,18 @@ impl Solid {
             let mut bottom_boundaries = vec![];
             let mut top_boundaries = vec![];
             for boundary in std::iter::once(&area.boundary).chain(&area.holes) {
-                let segments: Vec<Segment> = boundary.iter().flat_map(Segment::from_edge).collect();
+                let segments: Vec<Segment> = boundary
+                    .iter()
+                    .flat_map(Segment::from_edge)
+                    .flat_map(|segment| {
+                        // faces on cylinders span at most half a turn
+                        if segment.sweep().abs() > Angle::HALF_TURN * (1. + 1e-9) {
+                            segment.split_at(&[segment.midpoint()])
+                        } else {
+                            vec![segment]
+                        }
+                    })
+                    .collect();
                 let count = segments.len();
                 let first_vertex = vertices.len();
                 let first_edge = edges.len();
@@ -230,6 +242,28 @@ mod tests {
         assert_eq!(solid.faces().len(), 6);
         assert_relative_eq!(volume(&solid), 2. * (4. + PI), max_relative = 1e-13);
         assert_abs_diff_eq!(solid.center(), point!(0.m(), 0.m(), 1.m()), epsilon = 1e-12);
+    }
+
+    #[test]
+    fn arcs_of_more_than_half_a_turn_become_two_faces() {
+        // three quarters of a disc
+        let boundary = vec![
+            Edge::Arc(
+                point!(1.m(), 0.m()),
+                point!(-1.m(), 0.m()),
+                point!(0.m(), -1.m()),
+            ),
+            Edge::Line(point!(0.m(), -1.m()), point!(0, 0)),
+            Edge::Line(point!(0, 0), point!(1.m(), 0.m())),
+        ];
+        let solid = Solid::extrusion(&[area(boundary)], Plane::xy(), 1.m()).unwrap();
+        let curved_faces = solid
+            .faces()
+            .iter()
+            .filter(|face| matches!(face.surface, Surface::Cylinder { .. }))
+            .count();
+        assert_eq!(curved_faces, 2);
+        assert_relative_eq!(volume(&solid), 0.75 * PI, max_relative = 1e-12);
     }
 
     #[test]
