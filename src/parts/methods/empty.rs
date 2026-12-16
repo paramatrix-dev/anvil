@@ -1,5 +1,3 @@
-use uom::si::volume::cubic_meter;
-
 use crate::Part;
 
 impl Part {
@@ -27,6 +25,21 @@ impl Part {
     /// assert!(cube.subtract(&cube).is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
-        self.volume().get::<cubic_meter>() < 1e-9
+        self.inner.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Cube, IntoLength, Part};
+
+    #[test]
+    fn empty_part_is_empty() {
+        assert!(Part::empty().is_empty())
+    }
+
+    #[test]
+    fn small_part_is_not_empty() {
+        assert!(!Cube::from_size(0.5.mm()).is_empty())
     }
 }
