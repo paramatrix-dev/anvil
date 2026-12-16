@@ -4,6 +4,7 @@ mod assemble;
 mod boolean;
 mod bow;
 mod chart;
+mod crossing;
 mod extrude;
 mod measure;
 mod meet;
