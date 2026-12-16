@@ -80,6 +80,15 @@ impl Segment {
         }]
     }
 
+    pub(crate) fn to_edge(self) -> Edge {
+        match &self {
+            Self::Line { start, end } => Edge::Line((*start).into(), (*end).into()),
+            Self::Arc { start, end, .. } => {
+                Edge::Arc((*start).into(), self.midpoint().into(), (*end).into())
+            }
+        }
+    }
+
     pub(crate) fn start(&self) -> Vec2 {
         match self {
             Self::Line { start, .. } | Self::Arc { start, .. } => *start,

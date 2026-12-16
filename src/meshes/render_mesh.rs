@@ -309,7 +309,7 @@ mod tests {
             RenderMesh::try_from(Circle::from_radius(1.m()).to_face(Plane::xy()).unwrap()).unwrap();
         assert_abs_diff_eq!(mesh.center(), point!(0, 0, 0), epsilon = 1e-6);
         assert_abs_diff_eq!(mesh.area(), f64::consts::PI, epsilon = 1e-4);
-        assert_eq!(mesh.normals(), &vec![dir!(0, 0, -1); mesh.normals().len()]);
+        assert_eq!(mesh.normals(), &vec![dir!(0, 0, 1); mesh.normals().len()]);
     }
 
     #[test]

@@ -4,10 +4,14 @@ use uom::si::area::square_meter;
 use uom::si::f64::Area;
 use uom::si::length::meter;
 
+use uom::si::angle::radian;
+
 use crate::{
-    Angle, Axis, Edge, Error, Face, IntoAngle, IntoLength, Length, Part, Plane, Point,
-    backend::Region, core::round,
+    Angle, Axis, Edge, Error, Face, IntoAngle, IntoLength, Length, Part, Plane, Point, backend,
+    core::round,
 };
+
+use super::region::{Loop, Region, Vec2};
 
 /// A closed shape in 2D space.
 #[derive(Debug, Clone)]
@@ -29,7 +33,7 @@ impl Sketch {
 
     /// Return true if this `Sketch` is empty.
     pub fn is_empty(&self) -> bool {
-        self.to_region(Plane::xy()).is_err()
+        self.to_region().is_err()
     }
 
     /// Return the area occupied by this `Sketch` in square meters.
@@ -44,8 +48,8 @@ impl Sketch {
     /// assert_relative_eq!(sketch.area().value, Area::new::<square_meter>(6.).value)
     /// ```
     pub fn area(&self) -> Area {
-        match self.to_region(Plane::xy()) {
-            Ok(region) => region.area(),
+        match self.to_region() {
+            Ok(region) => Area::new::<square_meter>(region.area()),
             Err(_) => Area::new::<square_meter>(0.),
         }
     }
@@ -63,10 +67,10 @@ impl Sketch {
     /// assert_eq!(Sketch::empty().center(), Err(Error::EmptySketch));
     /// ```
     pub fn center(&self) -> Result<Point<2>, Error> {
-        let point_3d = self.to_region(Plane::xy())?.center();
+        let center = self.to_region()?.center();
         Ok(Point::<2>::new([
-            round(point_3d.x().get::<meter>(), 9).m(),
-            round(point_3d.y().get::<meter>(), 9).m(),
+            round(center.x, 9).m(),
+            round(center.y, 9).m(),
         ]))
     }
 
@@ -294,7 +298,7 @@ impl Sketch {
             return Err(Error::EmptySketch);
         }
 
-        let region = self.to_region(plane)?;
+        let region = self.to_backend_region(plane)?;
         Ok(Part::from_solid(region.extrude(plane.normal() * thickness)))
     }
 
@@ -303,19 +307,39 @@ impl Sketch {
     /// If the `Sketch` is empty, an `Err(Error::EmptySketch)` is returned. If it consists of
     /// multiple areas that do not touch, an `Err(Error::DisjointSketch)` is returned.
     pub fn to_face(self, plane: Plane) -> Result<Face, Error> {
-        Ok(Face(self.to_region(plane)?.to_surface()?))
+        Ok(Face(self.to_backend_region(plane)?.to_surface()?))
     }
 
     pub(crate) fn from_edges(edges: Vec<Edge>) -> Self {
         Self(vec![SketchAction::AddEdges(edges)])
     }
 
-    pub(crate) fn to_region(&self, plane: Plane) -> Result<Region, Error> {
+    /// Evaluate all actions of this `Sketch` into the area it occupies.
+    fn to_region(&self) -> Result<Region, Error> {
         let mut region = None;
         for action in &self.0 {
-            region = action.apply(region, plane);
+            region = action.apply(region);
         }
         region.ok_or(Error::EmptySketch)
+    }
+
+    /// Place the area occupied by this `Sketch` on a plane in 3D space.
+    fn to_backend_region(&self, plane: Plane) -> Result<backend::Region, Error> {
+        let mut backend_region: Option<backend::Region> = None;
+        for (boundary, holes) in self.to_region()?.areas() {
+            let mut area = backend::Region::from_edges(&loop_to_edges(&boundary), plane)
+                .ok_or(Error::EmptySketch)?;
+            for hole in holes {
+                let hole = backend::Region::from_edges(&loop_to_edges(&hole), plane)
+                    .ok_or(Error::EmptySketch)?;
+                area = area.subtract(&hole).ok_or(Error::EmptySketch)?;
+            }
+            backend_region = match backend_region {
+                Some(region) => region.add(&area),
+                None => Some(area),
+            };
+        }
+        backend_region.ok_or(Error::EmptySketch)
     }
 }
 
@@ -325,9 +349,9 @@ impl PartialEq for Sketch {
             return false;
         }
 
-        match self.intersect(other).to_region(Plane::xy()) {
+        match self.intersect(other).to_region() {
             Ok(intersection) => {
-                let intersection_area = intersection.area();
+                let intersection_area = Area::new::<square_meter>(intersection.area());
                 (intersection_area - self.area()).abs() < intersection_area * 1e-7
                     && (intersection_area - other.area()).abs() < intersection_area * 1e-7
             }
@@ -347,39 +371,39 @@ enum SketchAction {
     Subtract(Sketch),
 }
 impl SketchAction {
-    pub fn apply(&self, sketch: Option<Region>, plane: Plane) -> Option<Region> {
+    fn apply(&self, sketch: Option<Region>) -> Option<Region> {
         match self {
-            SketchAction::Add(other) => match (sketch, other.to_region(plane).ok()) {
+            SketchAction::Add(other) => match (sketch, other.to_region().ok()) {
                 (None, None) => None,
                 (None, Some(other)) => Some(other),
                 (Some(sketch), None) => Some(sketch),
                 (Some(sketch), Some(other)) => sketch.add(&other),
             },
-            SketchAction::AddEdges(edges) => Region::from_edges(edges, plane),
-            SketchAction::Intersect(other) => match (sketch, other.to_region(plane).ok()) {
+            SketchAction::AddEdges(edges) => Region::from_edges(edges),
+            SketchAction::Intersect(other) => match (sketch, other.to_region().ok()) {
                 (Some(sketch), Some(other)) => sketch.intersect(&other),
                 _ => None,
             },
             SketchAction::MoveTo(loc) => {
-                sketch.map(|sketch| sketch.move_by(loc.to_3d(plane) - sketch.center()))
+                sketch.map(|sketch| sketch.translated(Vec2::from(*loc) - sketch.center()))
             }
-            SketchAction::RotateAround(point, angle) => sketch.map(|sketch| {
-                let axis = Axis::<3> {
-                    origin: point.to_3d(plane),
-                    direction: plane.normal(),
-                };
-                sketch.rotate_around(axis, *angle)
-            }),
+            SketchAction::RotateAround(point, angle) => {
+                sketch.map(|sketch| sketch.rotated(Vec2::from(*point), angle.get::<radian>()))
+            }
             SketchAction::Scale(factor) => {
-                sketch.map(|sketch| sketch.scale(sketch.center(), *factor))
+                sketch.and_then(|sketch| sketch.scaled(sketch.center(), *factor))
             }
-            SketchAction::Subtract(other) => match (sketch, other.to_region(plane).ok()) {
+            SketchAction::Subtract(other) => match (sketch, other.to_region().ok()) {
                 (None, _) => None,
                 (Some(sketch), None) => Some(sketch),
                 (Some(sketch), Some(other)) => sketch.subtract(&other),
             },
         }
     }
+}
+
+fn loop_to_edges(boundary: &Loop) -> Vec<Edge> {
+    boundary.segments().iter().map(|s| s.to_edge()).collect()
 }
 
 #[cfg(test)]
@@ -473,7 +497,7 @@ mod tests {
     fn intersect_non_overlapping() {
         let sketch1 = Rectangle::from_corners(point!(1.m(), 1.m()), point!(2.m(), 2.m()));
         let sketch2 = Rectangle::from_corners(point!(-1.m(), -1.m()), point!(-2.m(), -2.m()));
-        assert!(sketch1.intersect(&sketch2).to_region(Plane::xy()).is_err())
+        assert!(sketch1.intersect(&sketch2).to_region().is_err())
     }
 
     #[test]
