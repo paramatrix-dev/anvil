@@ -2,6 +2,7 @@
 
 use core::f64::consts::PI;
 
+use anvil::{Cuboid, IntoLength, point};
 use approx::assert_relative_eq;
 use uom::si::volume::{cubic_meter, cubic_millimeter};
 
@@ -39,5 +40,23 @@ fn hinge_volume() {
         hinge::construct().volume().get::<cubic_meter>(),
         profile_volume - hinge_hole_volume - mount_holes_volume,
         max_relative = 1e-6
+    );
+}
+
+#[test]
+fn hinge_is_centered_and_sits_on_xy_plane() {
+    let hinge = hinge::construct();
+    let center = hinge.center().unwrap();
+    let below_xy_plane = Cuboid::from_corners(
+        point!(-100.m(), -100.m(), -100.m()),
+        point!(100.m(), 100.m(), 0.m()),
+    );
+    assert_eq!(center.x(), 0.m());
+    assert_eq!(center.y(), 0.m());
+    assert!(hinge.intersect(&below_xy_plane).is_empty());
+    assert!(
+        !hinge
+            .intersect(&below_xy_plane.move_by(0.m(), 0.m(), 0.01.m()))
+            .is_empty()
     );
 }
