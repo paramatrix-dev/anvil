@@ -7,7 +7,9 @@ use uom::si::area::square_meter;
 use uom::si::f64::Area;
 use uom::si::length::meter;
 
-use crate::{Angle, Axis, Edge, Error, Face, IntoAngle, IntoLength, Length, Part, Plane, Point};
+use crate::{
+    Angle, Axis, Edge, Error, Face, IntoAngle, IntoLength, Length, Part, Plane, Point, core::round,
+};
 
 /// A closed shape in 2D space.
 #[derive(Debug, Clone)]
@@ -65,7 +67,10 @@ impl Sketch {
     pub fn center(&self) -> Result<Point<2>, Error> {
         let occt = self.to_occt(Plane::xy())?;
         let point_3d = occt_center(&occt);
-        Ok(Point::<2>::new([point_3d.x(), point_3d.y()]))
+        Ok(Point::<2>::new([
+            round(point_3d.x().get::<meter>(), 9).m(),
+            round(point_3d.y().get::<meter>(), 9).m(),
+        ]))
     }
 
     /// Merge this `Sketch` with another.
@@ -368,7 +373,7 @@ fn occt_area(occt: &ffi::TopoDS_Shape) -> Area {
 
 fn occt_center(occt: &ffi::TopoDS_Shape) -> Point<3> {
     let mut gprops = ffi::GProp_GProps_ctor();
-    ffi::BRepGProp_VolumeProperties(occt, gprops.pin_mut());
+    ffi::BRepGProp_SurfaceProperties(occt, gprops.pin_mut());
 
     let centre_of_mass = ffi::GProp_GProps_CentreOfMass(&gprops);
     Point::<3>::new([
@@ -796,5 +801,34 @@ mod tests {
         assert!(empty.rotate(90.deg()).is_empty());
         assert!(empty.scale(2.).is_empty());
         assert!(empty.to_face(Plane::xy()).is_err());
+    }
+    #[test]
+    fn center_of_sketch_not_at_origin() {
+        let sketch = Rectangle::from_corners(point!(0, 0), point!(1.m(), 2.m()));
+        assert_relative_eq!(sketch.center().unwrap(), point!(0.5.m(), 1.m()))
+    }
+
+    #[test]
+    fn center_of_semicircle() {
+        let sketch = Path::at(point!(-1.m(), 0.m()))
+            .arc_points(point!(0.m(), 1.m()), point!(1.m(), 0.m()))
+            .close();
+        assert_relative_eq!(
+            sketch.center().unwrap(),
+            point!(0.m(), (4. / (3. * PI)).m()),
+            epsilon = 1e-9
+        )
+    }
+
+    #[test]
+    fn center_of_l_shape() {
+        let sketch = Rectangle::from_corners(point!(0, 0), point!(2.m(), 1.m())).add(
+            &Rectangle::from_corners(point!(0.m(), 1.m()), point!(1.m(), 2.m())),
+        );
+        assert_relative_eq!(
+            sketch.center().unwrap(),
+            point!((2.5 / 3.).m(), (2.5 / 3.).m()),
+            max_relative = 1e-9
+        )
     }
 }
