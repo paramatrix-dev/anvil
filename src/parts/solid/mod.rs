@@ -81,6 +81,37 @@ impl Span {
         }
     }
 
+    /// Return the relative position of a point on this piece, where 0 is the start and 1 the
+    /// end, or `None` if the point is not between the ends of the piece.
+    pub(crate) fn position_of(&self, point: Point<3>) -> Option<f64> {
+        if point.is_close_to(self.start) || point.is_close_to(self.end) {
+            return None;
+        }
+        match self.curve {
+            Curve::Line => {
+                let direction = self.end.direction_from(self.start).ok()?;
+                let length = self.start.distance_to(self.end);
+                let along = (point - self.start).along(direction);
+                let beside = (point - self.start - direction * along).norm();
+                let position: f64 = (along / length).into();
+                (beside < COINCIDENCE && position > 0. && position < 1.).then_some(position)
+            }
+            Curve::Circle { center, normal } => {
+                let (from, to) = (self.start - center, point - center);
+                let is_on_circle = (from.norm() - to.norm()).abs() < COINCIDENCE
+                    && to.along(normal).abs() < COINCIDENCE;
+                let angle = triple_product(from, to, normal).atan2(from.dot(to));
+                let angle = if angle.is_sign_negative() {
+                    angle + Angle::FULL_TURN
+                } else {
+                    angle
+                };
+                let position: f64 = (angle / self.sweep()).into();
+                (is_on_circle && position < 1.).then_some(position)
+            }
+        }
+    }
+
     /// Return the same piece in the opposite direction.
     pub(crate) fn reversed(&self) -> Self {
         Self {

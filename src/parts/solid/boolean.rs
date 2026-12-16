@@ -88,7 +88,11 @@ fn combine(first: &Solid, second: &Solid, operation: Operation) -> Option<Solid>
         }
     }
 
-    Solid::from_flat_faces(&faces)
+    let faces: Vec<(Chart, Region)> = faces
+        .into_iter()
+        .map(|(plane, region)| (Chart::Plane(plane), region))
+        .collect();
+    Solid::from_faces(&faces)
 }
 
 fn without(region: Option<Region>, removed: Option<Region>) -> Option<Region> {
