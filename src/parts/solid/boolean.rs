@@ -54,7 +54,7 @@ fn combine(first: &Solid, second: &Solid, operation: Operation) -> Option<Solid>
     let mut faces: Vec<(Plane, Region)> = vec![];
 
     for face in first.faces() {
-        let (plane, region) = first.face_region(face)?;
+        let (plane, region) = first.flat_region(face)?;
         // above a face is outside of its own solid and below is inside
         let above = second.section(plane, Beside::Above);
         let below = second.section(plane, Beside::Below);
@@ -67,7 +67,7 @@ fn combine(first: &Solid, second: &Solid, operation: Operation) -> Option<Solid>
     }
 
     for face in second.faces() {
-        let (plane, region) = second.face_region(face)?;
+        let (plane, region) = second.flat_region(face)?;
         let above = first.section(plane, Beside::Above);
         let below = first.section(plane, Beside::Below);
         let kept = match operation {

@@ -140,7 +140,7 @@ mod tests {
         let cube = Solid::cuboid(point!(0, 0, 0), 2.m(), 2.m(), 2.m()).unwrap();
         cube.faces()
             .iter()
-            .map(|face| cube.face_region(face).unwrap())
+            .map(|face| cube.flat_region(face).unwrap())
             .collect()
     }
 

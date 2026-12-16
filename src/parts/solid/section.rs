@@ -9,7 +9,7 @@ use super::{Solid, SolidFace, measure::perpendicular_directions};
 impl Solid {
     /// Return the area of a flat face in the coordinates of a plane whose normal points out of
     /// this `Solid`, or `None` if the face is not flat.
-    pub(crate) fn face_region(&self, face: &SolidFace) -> Option<(Plane, Region)> {
+    pub(crate) fn flat_region(&self, face: &SolidFace) -> Option<(Plane, Region)> {
         let Surface::Plane { origin, normal } = face.surface else {
             return None;
         };
@@ -50,7 +50,7 @@ impl Solid {
         let pieces = self
             .faces
             .iter()
-            .filter_map(|face| self.face_region(face))
+            .filter_map(|face| self.flat_region(face))
             .flat_map(|(face_plane, region)| {
                 let Some((through, direction)) = meeting_line(face_plane, plane) else {
                     return vec![];

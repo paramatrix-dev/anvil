@@ -326,7 +326,7 @@ pub(super) fn perpendicular_directions(normal: Dir<3>) -> Option<(Dir<3>, Dir<3>
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use core::f64::consts::PI;
 
     use approx::{assert_abs_diff_eq, assert_relative_eq};

@@ -2,6 +2,7 @@
 
 mod assemble;
 mod boolean;
+mod chart;
 mod extrude;
 mod measure;
 mod primitives;

@@ -11,9 +11,9 @@ use core::f64::consts::TAU;
 
 pub(crate) use clip::{Side, Track};
 pub(crate) use segment::Segment;
-use uom::si::{angle::radian, area::square_meter, f64::Area};
+use uom::si::{angle::radian, area::square_meter, f64::Area, length::meter};
 
-use crate::{Angle, Edge, Point, core::tolerance::NEGLIGIBLE_AREA};
+use crate::{Angle, Edge, Length, Point, core::tolerance::NEGLIGIBLE_AREA};
 
 /// A closed chain of segments that does not intersect itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +119,26 @@ impl Region {
                 center + area_center * share
             },
         )
+    }
+
+    /// Return the largest distance of this `Region` from the origin.
+    pub(crate) fn extent(&self) -> Length {
+        let origin = Point::<2>::origin();
+        self.segments()
+            .flat_map(|segment| {
+                let mut candidates = vec![segment.start(), segment.end()];
+                if let Segment::Arc { start, center, .. } = *segment
+                    && let Ok(outward) = center.direction_from(origin)
+                {
+                    let furthest = center + outward * start.distance_to(center);
+                    if segment.contains(furthest) {
+                        candidates.push(furthest);
+                    }
+                }
+                candidates
+            })
+            .map(|point| point.distance_to(origin))
+            .fold(Length::new::<meter>(0.), Length::max)
     }
 
     /// Return true if a point that does not lie on the boundary is inside this `Region`.
