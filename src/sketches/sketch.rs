@@ -878,4 +878,14 @@ mod tests {
             ))
         )
     }
+    #[test]
+    fn rotate_symmetric_sketch_by_half_turn() {
+        let sketch = stadium().move_to(point!(3.m(), 1.m()));
+        assert_relative_eq!(area(&sketch.rotate(33.deg())), 4. + PI, max_relative = 1e-9);
+        assert_eq!(sketch.rotate(180.deg()), sketch);
+        assert_eq!(
+            sketch.rotate_around(point!(0, 0), 180.deg()),
+            stadium().move_to(point!(-3.m(), -1.m()))
+        );
+    }
 }
