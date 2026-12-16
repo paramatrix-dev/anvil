@@ -51,6 +51,9 @@ impl Solid {
                 let radius = self.vertices[edge.start.0].distance_to(center);
                 step_count(radius, self.edge_sweep(edge_use.edge), tolerance)
             }
+            Curve::Ellipse { major, .. } => {
+                step_count(major.norm(), self.edge_sweep(edge_use.edge), tolerance)
+            }
         };
         let mut points: Vec<Point<3>> = (0..=steps)
             .map(|step| match step {

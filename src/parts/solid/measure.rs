@@ -151,6 +151,7 @@ impl Solid {
                     vec![arc(start, end)]
                 }
             }
+            Curve::Ellipse { .. } => vec![],
         }
     }
 
@@ -373,6 +374,87 @@ pub(super) mod tests {
                     flipped: false,
                     boundaries: vec![vec![edge_use(1, true), edge_use(0, true)]],
                 },
+            ],
+        )
+        .unwrap()
+    }
+
+    /// A rod around the z-axis that stands on the xy-plane and ends in a tilted plane, which
+    /// is at the height `low` above the lowest value of x and `high` above the highest.
+    pub(in crate::parts::solid) fn slanted_rod(radius: f64, low: f64, high: f64) -> Solid {
+        let (middle, slope) = ((low + high) / 2., (high - low) / (2. * radius));
+        let center = Point::<3>::origin();
+        let top_center = point!(0.m(), 0.m(), middle.m());
+        let edge = |start, end, curve| SolidEdge {
+            start: VertexId(start),
+            end: VertexId(end),
+            curve,
+        };
+        let arc = Curve::Circle {
+            center,
+            normal: dir!(0, 0, 1),
+        };
+        let ellipse = Curve::ellipse(
+            top_center,
+            point!(radius.m(), 0.m(), (slope * radius).m()),
+            point!(0.m(), radius.m(), 0.m()),
+        );
+        let used = |edge, reversed| EdgeUse {
+            edge: EdgeId(edge),
+            reversed,
+        };
+        let wall = |boundary| SolidFace {
+            surface: Surface::Cylinder {
+                axis: Axis::<3>::z(),
+                radius: radius.m(),
+            },
+            flipped: false,
+            boundaries: vec![boundary],
+        };
+        Solid::new(
+            vec![
+                point!(radius.m(), 0.m(), 0.m()),
+                point!(-radius.m(), 0.m(), 0.m()),
+                point!(radius.m(), 0.m(), high.m()),
+                point!(-radius.m(), 0.m(), low.m()),
+            ],
+            vec![
+                edge(0, 1, arc),
+                edge(1, 0, arc),
+                edge(0, 2, Curve::Line),
+                edge(1, 3, Curve::Line),
+                edge(2, 3, ellipse),
+                edge(3, 2, ellipse),
+            ],
+            vec![
+                SolidFace {
+                    surface: Surface::Plane {
+                        origin: center,
+                        normal: dir!(0, 0, -1),
+                    },
+                    flipped: false,
+                    boundaries: vec![vec![used(1, true), used(0, true)]],
+                },
+                SolidFace {
+                    surface: Surface::Plane {
+                        origin: top_center,
+                        normal: Dir::<3>::try_from([-slope, 0., 1.]).unwrap(),
+                    },
+                    flipped: false,
+                    boundaries: vec![vec![used(4, false), used(5, false)]],
+                },
+                wall(vec![
+                    used(0, false),
+                    used(3, false),
+                    used(4, true),
+                    used(2, true),
+                ]),
+                wall(vec![
+                    used(1, false),
+                    used(2, false),
+                    used(5, true),
+                    used(3, true),
+                ]),
             ],
         )
         .unwrap()

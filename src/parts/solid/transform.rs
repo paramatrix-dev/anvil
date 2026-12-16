@@ -44,6 +44,8 @@ impl Solid {
         map_circle_normal: impl Fn(Dir<3>) -> Dir<3>,
         map_surface: impl Fn(&Surface) -> Surface,
     ) -> Self {
+        let map_displacement =
+            |displacement: Point<3>| map_point(displacement) - map_point(Point::<3>::origin());
         Self {
             vertices: self
                 .vertices
@@ -59,6 +61,15 @@ impl Solid {
                         Curve::Circle { center, normal } => Curve::Circle {
                             center: map_point(center),
                             normal: map_circle_normal(normal),
+                        },
+                        Curve::Ellipse {
+                            center,
+                            major,
+                            minor,
+                        } => Curve::Ellipse {
+                            center: map_point(center),
+                            major: map_displacement(major),
+                            minor: map_displacement(minor),
                         },
                     },
                     ..*edge
@@ -188,5 +199,24 @@ mod tests {
             .scaled(point!(0, 0, 0), -2.);
         assert_eq!(mirrored.validate(), Ok(()));
         assert_faces_point_away_from(&mirrored, point!(0.m(), 0.m(), -10.m()));
+    }
+
+    #[test]
+    fn ellipses_stay_valid_when_moved_turned_and_scaled() {
+        let rod = super::super::measure::tests::slanted_rod(1., 1., 3.);
+        let axis = Axis::<3>::new(point!(1.m(), 2.m(), 3.m()), dir!(1, 1, 0));
+        assert_eq!(
+            rod.translated(point!(1.m(), 2.m(), 3.m())).validate(),
+            Ok(())
+        );
+        assert_eq!(rod.rotated_around(axis, 37.deg()).validate(), Ok(()));
+        assert_eq!(
+            rod.scaled(point!(1.m(), 2.m(), 3.m()), 2.5).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            rod.scaled(point!(1.m(), 2.m(), 3.m()), -0.5).validate(),
+            Ok(())
+        );
     }
 }

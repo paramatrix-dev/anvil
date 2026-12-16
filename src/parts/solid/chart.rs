@@ -419,6 +419,7 @@ impl Chart {
                     .filter(|piece| piece.length() > COINCIDENCE)
                     .collect()
             }
+            (_, Curve::Ellipse { .. }) => vec![],
             (Self::Sphere { .. }, Curve::Line) => vec![],
             (Self::Sphere { .. }, Curve::Circle { .. }) => self
                 .within_reach(span)
@@ -725,6 +726,16 @@ impl Solid {
                         shift[1] + turn * y,
                         shift[2] + turn * z,
                     ]
+                }
+                Curve::Ellipse {
+                    center,
+                    major,
+                    minor,
+                } => {
+                    let turn = cross(major, minor);
+                    let sweep = span.sweep().get::<radian>();
+                    let shift = cross(center - reference, span.end - span.start);
+                    [0, 1, 2].map(|i| shift[i] + turn[i] * sweep)
                 }
             };
             total = [0, 1, 2].map(|i| total[i] + part[i] / 2.);

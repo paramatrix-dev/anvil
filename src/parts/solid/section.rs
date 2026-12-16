@@ -252,6 +252,11 @@ impl Solid {
                     let step = span.sweep().get::<radian>() / 16.;
                     slack = slack.max(center.distance_to(span.start) * (2. * (step / 4.).sin()));
                 }
+                Curve::Ellipse { major, .. } => {
+                    points.extend((0..16).map(|step| span.point_at(step as f64 / 16.)));
+                    let step = span.sweep().get::<radian>() / 16.;
+                    slack = slack.max(major.norm() * (2. * (step / 4.).sin()));
+                }
             }
         }
         if let Surface::Sphere { center, radius } = face.surface {

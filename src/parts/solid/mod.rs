@@ -42,12 +42,67 @@ pub(crate) enum Curve {
     /// The radius is the distance of the vertices to the center. If the edge starts and ends at
     /// the same vertex, it is a full circle.
     Circle { center: Point<3>, normal: Dir<3> },
+    /// A section of an ellipse, which is the curve in which a tilted plane cuts a cylinder.
+    ///
+    /// `major` and `minor` lead from the center to where the ellipse is furthest away from it
+    /// and closest to it. The edge runs in the direction from `major` to `minor`. If it starts
+    /// and ends at the same vertex, it is a full ellipse.
+    Ellipse {
+        center: Point<3>,
+        major: Point<3>,
+        minor: Point<3>,
+    },
+}
+impl Curve {
+    /// Return the ellipse around a center that passes through the ends of two displacements
+    /// from it, where it runs parallel to the other displacement.
+    ///
+    /// The ellipse runs in the direction from the first to the second displacement.
+    pub(crate) fn ellipse(center: Point<3>, first: Point<3>, second: Point<3>) -> Self {
+        // the angle from the first displacement at which the ellipse is furthest from its center
+        let furthest = (first.dot(second) * 2.).atan2(first.dot(first) - second.dot(second)) / 2.;
+        let (sine, cosine) = (furthest.sin().value, furthest.cos().value);
+        Self::Ellipse {
+            center,
+            major: first * cosine + second * sine,
+            minor: second * cosine - first * sine,
+        }
+    }
+
+    /// Return the direction around which an ellipse runs counter-clockwise.
+    pub(crate) fn ellipse_normal(major: Point<3>, minor: Point<3>) -> Option<Dir<3>> {
+        Dir::<3>::try_from(cross(major, minor).map(|component| component.value)).ok()
+    }
 }
 
-/// A directed piece of a line or circle between two different points.
+/// Return the angle from the major axis of an ellipse at which a point lies, as it appears when
+/// the ellipse is stretched into a circle.
+fn angle_on_ellipse(center: Point<3>, major: Point<3>, minor: Point<3>, point: Point<3>) -> Angle {
+    let offset = point - center;
+    let along_major: f64 = (offset.dot(major) / major.dot(major)).into();
+    let along_minor: f64 = (offset.dot(minor) / minor.dot(minor)).into();
+    Angle::new::<radian>(along_minor.atan2(along_major))
+}
+
+fn point_on_ellipse(center: Point<3>, major: Point<3>, minor: Point<3>, angle: Angle) -> Point<3> {
+    center + major * angle.cos().value + minor * angle.sin().value
+}
+
+/// Return an angle as a turn in the positive direction of more than nothing and at most a full
+/// turn.
+fn as_positive_turn(angle: Angle) -> Angle {
+    let turn = angle % Angle::FULL_TURN;
+    if turn.value <= 0. {
+        turn + Angle::FULL_TURN
+    } else {
+        turn
+    }
+}
+
+/// A directed piece of a line, circle or ellipse between two different points.
 ///
 /// Pieces of circles run counter-clockwise around the normal of the circle and span less than a
-/// full turn.
+/// full turn, like pieces of ellipses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Span {
     pub(crate) start: Point<3>,
@@ -68,6 +123,14 @@ impl Span {
                     angle
                 }
             }
+            Curve::Ellipse {
+                center,
+                major,
+                minor,
+            } => as_positive_turn(
+                angle_on_ellipse(center, major, minor, self.end)
+                    - angle_on_ellipse(center, major, minor, self.start),
+            ),
         }
     }
 
@@ -78,6 +141,14 @@ impl Span {
             Curve::Circle { center, normal } => self
                 .start
                 .rotated_around(Axis::<3>::new(center, normal), self.sweep() * t),
+            Curve::Ellipse {
+                center,
+                major,
+                minor,
+            } => {
+                let start = angle_on_ellipse(center, major, minor, self.start);
+                point_on_ellipse(center, major, minor, start + self.sweep() * t)
+            }
         }
     }
 
@@ -109,6 +180,18 @@ impl Span {
                 let position: f64 = (angle / self.sweep()).into();
                 (is_on_circle && position < 1.).then_some(position)
             }
+            Curve::Ellipse {
+                center,
+                major,
+                minor,
+            } => {
+                let angle = angle_on_ellipse(center, major, minor, point);
+                let is_on_ellipse =
+                    point_on_ellipse(center, major, minor, angle).distance_to(point) < COINCIDENCE;
+                let start = angle_on_ellipse(center, major, minor, self.start);
+                let position: f64 = (as_positive_turn(angle - start) / self.sweep()).into();
+                (is_on_ellipse && position < 1.).then_some(position)
+            }
         }
     }
 
@@ -122,6 +205,15 @@ impl Span {
                 Curve::Circle { center, normal } => Curve::Circle {
                     center,
                     normal: normal.reversed(),
+                },
+                Curve::Ellipse {
+                    center,
+                    major,
+                    minor,
+                } => Curve::Ellipse {
+                    center,
+                    major,
+                    minor: minor * -1.,
                 },
             },
         }
@@ -229,7 +321,8 @@ impl Solid {
         }
     }
 
-    /// Return an edge as pieces in the direction of its use, which are two for a full circle.
+    /// Return an edge as pieces in the direction of its use, which are two for a full circle or
+    /// ellipse.
     pub(crate) fn spans(&self, edge_use: EdgeUse) -> Vec<Span> {
         let edge = self.edges[edge_use.edge.0];
         let span = |start, end| Span {
@@ -256,7 +349,15 @@ impl Solid {
         let edge = self.edges[id.0];
         match edge.curve {
             Curve::Line => Angle::new::<radian>(0.),
-            Curve::Circle { .. } if edge.start == edge.end => Angle::FULL_TURN,
+            Curve::Circle { .. } | Curve::Ellipse { .. } if edge.start == edge.end => {
+                Angle::FULL_TURN
+            }
+            Curve::Ellipse { .. } => Span {
+                start: self.vertices[edge.start.0],
+                end: self.vertices[edge.end.0],
+                curve: edge.curve,
+            }
+            .sweep(),
             Curve::Circle { center, normal } => {
                 let from = self.vertices[edge.start.0] - center;
                 let to = self.vertices[edge.end.0] - center;
@@ -278,6 +379,14 @@ impl Solid {
             Curve::Line => start + (end - start) * t,
             Curve::Circle { center, normal } => {
                 start.rotated_around(Axis::<3>::new(center, normal), self.edge_sweep(id) * t)
+            }
+            Curve::Ellipse {
+                center,
+                major,
+                minor,
+            } => {
+                let from = angle_on_ellipse(center, major, minor, start);
+                point_on_ellipse(center, major, minor, from + self.edge_sweep(id) * t)
             }
         }
     }
@@ -349,6 +458,22 @@ impl Solid {
                     && to.along(normal).abs() < COINCIDENCE
                     && (edge.start == edge.end || !start.is_close_to(*end))
             }
+            Curve::Ellipse {
+                center,
+                major,
+                minor,
+            } => {
+                let is_on_ellipse = |point: Point<3>| {
+                    let angle = angle_on_ellipse(center, major, minor, point);
+                    point_on_ellipse(center, major, minor, angle).distance_to(point) < COINCIDENCE
+                };
+                minor.norm() > COINCIDENCE
+                    && major.norm() >= minor.norm()
+                    && major.dot(minor).abs() < major.norm() * COINCIDENCE
+                    && is_on_ellipse(*start)
+                    && is_on_ellipse(*end)
+                    && (edge.start == edge.end || !start.is_close_to(*end))
+            }
         };
         if is_valid {
             Ok(())
@@ -393,7 +518,7 @@ fn triple_product(a: Point<3>, b: Point<3>, direction: Dir<3>) -> Area {
 
 #[cfg(test)]
 mod tests {
-    use approx::assert_abs_diff_eq;
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
 
     use super::primitives::polyhedron_parts;
     use super::*;
@@ -581,5 +706,92 @@ mod tests {
             cylinder.point_on_edge(EdgeId(0), 1. / 3.),
             point!(0.m(), 1.m(), -1.m())
         );
+    }
+
+    fn quarter_of_an_ellipse() -> Span {
+        Span {
+            start: point!(3.m(), 0.m(), 1.m()),
+            end: point!(1.m(), 0.m(), 2.m()),
+            curve: Curve::ellipse(
+                point!(1.m(), 0.m(), 1.m()),
+                point!(2.m(), 0.m(), 0.m()),
+                point!(0.m(), 0.m(), 1.m()),
+            ),
+        }
+    }
+
+    #[test]
+    fn ellipse_is_described_by_its_longest_and_shortest_half_diameters() {
+        // the displacements lead to opposite ends of a circle with a radius of 2 that is
+        // stretched by a factor of 2 along the diagonal
+        let curve = Curve::ellipse(
+            point!(0, 0, 0),
+            point!(3.m(), 1.m(), 0.m()),
+            point!(-1.m(), -3.m(), 0.m()),
+        );
+        let Curve::Ellipse { major, minor, .. } = curve else {
+            panic!("not an ellipse");
+        };
+        assert_relative_eq!(major.norm().value, 4.);
+        assert_relative_eq!(minor.norm().value, 2.);
+        assert_abs_diff_eq!(major.dot(minor).value, 0., epsilon = 1e-12);
+        assert_eq!(Curve::ellipse_normal(major, minor), Some(dir!(0, 0, -1)));
+    }
+
+    #[test]
+    fn span_along_an_ellipse() {
+        let span = quarter_of_an_ellipse();
+        assert_relative_eq!(span.sweep().get::<radian>(), core::f64::consts::FRAC_PI_2);
+        let halfway = point!((1. + 2f64.sqrt()).m(), 0.m(), (1. + 0.5f64.sqrt()).m());
+        assert_abs_diff_eq!(span.point_at(0.5), halfway, epsilon = 1e-12);
+        assert_relative_eq!(span.position_of(halfway).unwrap(), 0.5);
+        assert_eq!(span.position_of(point!(-1.m(), 0.m(), 1.m())), None);
+        assert_eq!(span.position_of(point!(2.m(), 0.m(), 1.m())), None);
+    }
+
+    #[test]
+    fn reversed_span_along_an_ellipse() {
+        let reversed = quarter_of_an_ellipse().reversed();
+        assert_relative_eq!(
+            reversed.sweep().get::<radian>(),
+            core::f64::consts::FRAC_PI_2
+        );
+        assert_abs_diff_eq!(
+            reversed.point_at(0.25),
+            quarter_of_an_ellipse().point_at(0.75),
+            epsilon = 1e-12
+        );
+    }
+
+    #[test]
+    fn solid_with_edges_along_an_ellipse() {
+        let rod = super::measure::tests::slanted_rod(1., 1., 3.);
+        assert_eq!(rod.validate(), Ok(()));
+        assert_relative_eq!(
+            rod.edge_sweep(EdgeId(4)).get::<radian>(),
+            core::f64::consts::PI
+        );
+        assert_abs_diff_eq!(
+            rod.point_on_edge(EdgeId(4), 0.5),
+            point!(0.m(), 1.m(), 2.m()),
+            epsilon = 1e-12
+        );
+        let spans = rod.spans(EdgeUse {
+            edge: EdgeId(5),
+            reversed: true,
+        });
+        assert_eq!(spans.len(), 1);
+        assert_abs_diff_eq!(
+            spans[0].point_at(0.5),
+            point!(0.m(), -1.m(), 2.m()),
+            epsilon = 1e-12
+        );
+    }
+
+    #[test]
+    fn edge_that_does_not_end_on_its_ellipse() {
+        let mut rod = super::measure::tests::slanted_rod(1., 1., 3.);
+        rod.vertices[2] = point!(1.m(), 0.m(), 3.5.m());
+        assert!(matches!(rod.validate(), Err(Defect::DegenerateEdge(_))));
     }
 }
