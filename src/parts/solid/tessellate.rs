@@ -475,6 +475,15 @@ mod tests {
     }
 
     #[test]
+    fn slanted_rod_is_watertight() {
+        let rod = super::super::measure::tests::slanted_rod(1., 1., 3.);
+        let meshes = rod.tessellate(1.mm());
+        assert!(is_watertight(&meshes));
+        assert_normals_match_triangles(&meshes);
+        assert_relative_eq!(enclosed_volume(&meshes), 2. * PI, max_relative = 5e-3);
+    }
+
+    #[test]
     fn combined_solids_stay_watertight() {
         let block = Solid::cuboid(point!(-1.m(), -1.m(), -1.m()), 2.m(), 2.m(), 2.m()).unwrap();
         let sphere = Solid::sphere(1.m()).unwrap();
