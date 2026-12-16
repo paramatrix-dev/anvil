@@ -7,6 +7,7 @@ mod length;
 mod path;
 mod plane;
 mod point;
+pub(crate) mod quadrature;
 mod rotation;
 mod round;
 

@@ -1,9 +1,10 @@
 //! The boundary representation of a `Part`.
 
+mod measure;
 mod primitives;
 mod transform;
 
-use uom::si::f64::Area;
+use uom::si::{angle::radian, f64::Area};
 
 use crate::{
     Angle, Axis, Dir, Point,
@@ -131,6 +132,25 @@ impl Solid {
         }
     }
 
+    /// Return the angle an edge turns by, which is zero for lines.
+    pub(crate) fn edge_sweep(&self, id: EdgeId) -> Angle {
+        let edge = self.edges[id.0];
+        match edge.curve {
+            Curve::Line => Angle::new::<radian>(0.),
+            Curve::Circle { .. } if edge.start == edge.end => Angle::FULL_TURN,
+            Curve::Circle { center, normal } => {
+                let from = self.vertices[edge.start.0] - center;
+                let to = self.vertices[edge.end.0] - center;
+                let angle = triple_product(from, to, normal).atan2(from.dot(to));
+                if angle.is_sign_negative() {
+                    angle + Angle::FULL_TURN
+                } else {
+                    angle
+                }
+            }
+        }
+    }
+
     /// Return the point at a relative position along an edge, where 0 is the start and 1 the end.
     pub(crate) fn point_on_edge(&self, id: EdgeId, t: f64) -> Point<3> {
         let edge = self.edges[id.0];
@@ -138,18 +158,7 @@ impl Solid {
         match edge.curve {
             Curve::Line => start + (end - start) * t,
             Curve::Circle { center, normal } => {
-                let sweep = if edge.start == edge.end {
-                    Angle::FULL_TURN
-                } else {
-                    let (from, to) = (start - center, end - center);
-                    let angle = triple_product(from, to, normal).atan2(from.dot(to));
-                    if angle.is_sign_negative() {
-                        angle + Angle::FULL_TURN
-                    } else {
-                        angle
-                    }
-                };
-                start.rotated_around(Axis::<3>::new(center, normal), sweep * t)
+                start.rotated_around(Axis::<3>::new(center, normal), self.edge_sweep(id) * t)
             }
         }
     }
