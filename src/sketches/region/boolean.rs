@@ -4,10 +4,7 @@
 //! they meet, every piece is classified by where it lies relative to the other region, the pieces
 //! that bound the result are selected and finally chained into new loops.
 
-use crate::{
-    Dir, Point,
-    core::tolerance::{COINCIDENCE, NEGLIGIBLE_AREA},
-};
+use crate::{Dir, Point, core::tolerance::COINCIDENCE};
 
 use super::{Loop, Region, Segment};
 
@@ -104,16 +101,7 @@ fn combine(
             }),
     );
 
-    let loops: Vec<Loop> = chain(selected)
-        .into_iter()
-        .filter(|l| l.signed_area().abs() > NEGLIGIBLE_AREA)
-        .map(|l| l.simplified())
-        .collect();
-    if loops.is_empty() {
-        None
-    } else {
-        Some(Region(loops))
-    }
+    Region::from_pieces(selected)
 }
 
 /// Return the segments of a region split at every point where they meet the boundary of another.
@@ -163,7 +151,7 @@ fn locate(piece: &Segment, region: &Region) -> Location {
 ///
 /// Where more than one segment continues from a point, the one turning furthest to the left is
 /// followed, which keeps areas that only touch in a point separate.
-fn chain(segments: Vec<Segment>) -> Vec<Loop> {
+pub(super) fn chain(segments: Vec<Segment>) -> Vec<Loop> {
     let is_connected = |a: Point<2>, b: Point<2>| a.distance_to(b) < COINCIDENCE * 10.;
     let mut unused = segments;
     let mut loops = vec![];

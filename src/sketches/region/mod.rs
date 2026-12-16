@@ -4,6 +4,8 @@
 //! sketch plane are computed here instead of by the 3D backend.
 
 mod boolean;
+#[allow(dead_code)] // line clipping is not used before solids are combined
+mod clip;
 mod segment;
 
 use core::f64::consts::TAU;
