@@ -1,13 +1,14 @@
 use std::path::Path;
 
-use crate::{Error, Part};
+use crate::{Error, Part, Point};
 
 impl Part {
     /// Write the `Part` to a file in the STEP format.
     pub fn write_step(&self, path: impl AsRef<Path>) -> Result<(), Error> {
-        match &self.scale(1000.).inner {
+        match &self.inner {
             Some(inner) => {
-                if inner.write_step(path.as_ref()) {
+                let in_millimeters = inner.scale(Point::<3>::origin(), 1000.);
+                if in_millimeters.write_step(path.as_ref()) {
                     Ok(())
                 } else {
                     Err(Error::StepWrite(path.as_ref().to_path_buf()))
@@ -25,7 +26,7 @@ mod tests {
     use approx::assert_relative_eq;
     use tempdir::TempDir;
 
-    use crate::{Cube, Cylinder, Error, IntoLength, Part};
+    use crate::{Cube, Cuboid, Cylinder, Error, IntoLength, Part, point};
 
     fn step_content(part: &Part) -> String {
         let dir = TempDir::new("anvil").unwrap();
@@ -44,10 +45,9 @@ mod tests {
         assert_eq!(content.matches("VERTEX_POINT").count(), 8);
     }
 
-    #[test]
-    fn coordinates_are_in_millimeters() {
-        let content = step_content(&Cube::from_size(2.m()));
-        let largest_coordinate = content
+    /// Return the smallest and largest coordinate of all 3D points in a STEP file.
+    fn coordinate_range(content: &str) -> (f64, f64) {
+        content
             .lines()
             .filter(|line| line.contains("CARTESIAN_POINT"))
             .filter_map(|line| line.split("',(").nth(1))
@@ -55,10 +55,27 @@ mod tests {
             .map(|coordinates| coordinates.split(',').collect::<Vec<_>>())
             .filter(|coordinates| coordinates.len() == 3) // skip 2D parameter-space points
             .flatten()
-            .map(|coordinate| coordinate.trim().parse::<f64>().unwrap().abs())
-            .fold(0., f64::max);
+            .map(|coordinate| coordinate.trim().parse::<f64>().unwrap())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), c| {
+                (min.min(c), max.max(c))
+            })
+    }
+
+    #[test]
+    fn coordinates_are_in_millimeters() {
+        let content = step_content(&Cube::from_size(2.m()));
+        let (min, max) = coordinate_range(&content);
         assert!(content.contains(".MILLI.,.METRE."));
-        assert_relative_eq!(largest_coordinate, 1000.);
+        assert_relative_eq!(min, -1000.);
+        assert_relative_eq!(max, 1000.);
+    }
+
+    #[test]
+    fn part_not_centered_at_origin_keeps_its_position() {
+        let cuboid = Cuboid::from_corners(point!(0, 0, 0), point!(2.m(), 2.m(), 2.m()));
+        let (min, max) = coordinate_range(&step_content(&cuboid));
+        assert_relative_eq!(min, 0.);
+        assert_relative_eq!(max, 2000.);
     }
 
     #[test]
