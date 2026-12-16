@@ -588,14 +588,122 @@ mod tests {
     }
 
     #[test]
-    fn curves_other_than_lines_and_circles_are_not_supported() {
+    fn curves_other_than_lines_circles_and_ellipses_are_not_supported() {
         let upright = cylinder(1., -2., 2.);
-        let lying = upright.rotated_around(Axis::<3>::x(), 90.deg());
-        assert_eq!(upright.intersect(&lying), Err(Failure::Unsupported));
-        let tilted = block().rotated_around(Axis::<3>::x(), 30.deg());
-        assert_eq!(upright.subtract(&tilted), Err(Failure::Unsupported));
+        let thin = cylinder(0.5, -2., 2.).rotated_around(Axis::<3>::x(), 90.deg());
+        assert_eq!(upright.intersect(&thin), Err(Failure::Unsupported));
         let beside = sphere(1., 1.);
         assert_eq!(upright.add(&beside), Err(Failure::Unsupported));
+    }
+
+    /// A large block whose top is tilted around the y-axis and passes the z-axis at a height.
+    fn tilted_block(slope: f64, height: f64) -> Solid {
+        cuboid([-5., -5., -10.], [5., 5., 0.])
+            .rotated_around(Axis::<3>::y(), -slope.atan().rad())
+            .translated(point!(0.m(), 0.m(), height.m()))
+    }
+
+    #[test]
+    fn rod_with_a_slanted_end() {
+        let rod = cylinder(1., 0., 4.);
+        let block = tilted_block(-0.5, 2.);
+        let slanted = rod.intersect(&block);
+        assert_relative_eq!(volume(&slanted), 2. * PI, max_relative = 1e-10);
+        let center = slanted.unwrap().unwrap().center();
+        assert_abs_diff_eq!(
+            center,
+            point!(-0.0625.m(), 0.m(), 1.015625.m()),
+            epsilon = 1e-10
+        );
+        assert_relative_eq!(
+            volume(&block.intersect(&rod)),
+            2. * PI,
+            max_relative = 1e-10
+        );
+        assert_relative_eq!(volume(&rod.subtract(&block)), 2. * PI, max_relative = 1e-10);
+        assert_relative_eq!(
+            volume(&block.subtract(&rod)),
+            1000. - 2. * PI,
+            max_relative = 1e-10
+        );
+        assert_relative_eq!(
+            volume(&rod.add(&block)),
+            1000. + 2. * PI,
+            max_relative = 1e-10
+        );
+    }
+
+    #[test]
+    fn rod_with_a_roof() {
+        let rod = cylinder(1., 0., 4.);
+        let slanted = rod.intersect(&tilted_block(-0.5, 2.)).unwrap().unwrap();
+        let roofed = slanted.intersect(&tilted_block(0.5, 2.));
+        assert_relative_eq!(volume(&roofed), 2. * PI - 2. / 3., max_relative = 1e-10);
+        let cut_off = slanted.subtract(&tilted_block(0.5, 2.));
+        assert_relative_eq!(volume(&cut_off), 2. / 3., max_relative = 1e-10);
+    }
+
+    #[test]
+    fn tilted_hole_through_a_block() {
+        let drill = cylinder(0.5, -3., 3.).rotated_around(Axis::<3>::y(), 15.deg());
+        let removed = PI * 0.25 * 2. / 15f64.to_radians().cos();
+        assert_relative_eq!(
+            volume(&block().subtract(&drill)),
+            8. - removed,
+            max_relative = 1e-10
+        );
+        assert_relative_eq!(
+            volume(&block().intersect(&drill)),
+            removed,
+            max_relative = 1e-10
+        );
+        assert_relative_eq!(
+            volume(&drill.intersect(&block())),
+            removed,
+            max_relative = 1e-10
+        );
+        assert_volumes_add_up(&block(), &drill, "");
+    }
+
+    #[test]
+    fn crossing_cylinders_of_the_same_size() {
+        let upright = cylinder(1., -3., 3.);
+        let lying = upright.rotated_around(Axis::<3>::x(), 90.deg());
+        assert_relative_eq!(
+            volume(&upright.intersect(&lying)),
+            16. / 3.,
+            max_relative = 1e-10
+        );
+        assert_relative_eq!(
+            volume(&upright.add(&lying)),
+            12. * PI - 16. / 3.,
+            max_relative = 1e-10
+        );
+        assert_relative_eq!(
+            volume(&upright.subtract(&lying)),
+            6. * PI - 16. / 3.,
+            max_relative = 1e-10
+        );
+
+        let leaning = upright.rotated_around(Axis::<3>::x(), 60.deg());
+        let shared = 16. / (3. * 60f64.to_radians().sin());
+        assert_relative_eq!(
+            volume(&upright.intersect(&leaning)),
+            shared,
+            max_relative = 1e-10
+        );
+        assert_volumes_add_up(&upright, &leaning, "");
+    }
+
+    #[test]
+    fn crossing_cylinders_at_millimeter_scale() {
+        let upright = Solid::cylinder(1.mm(), 6.mm()).unwrap();
+        let lying = upright.rotated_around(Axis::<3>::x(), 90.deg());
+        assert_relative_eq!(
+            volume(&upright.intersect(&lying)),
+            16. / 3. * 1e-9,
+            max_relative = 1e-9
+        );
     }
 
     #[test]

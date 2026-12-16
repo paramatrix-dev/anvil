@@ -598,15 +598,26 @@ mod tests {
     }
 
     #[test]
-    fn tilted_plane_through_a_cylinder_is_not_supported() {
-        let cylinder = Solid::cylinder(1.m(), 2.m()).unwrap();
+    fn tilted_plane_through_a_cylinder_is_an_ellipse() {
         let plane = Plane::new(point!(0, 0, 0), dir!(1, 0, 1), dir!(0, 1, 0)).unwrap();
-        assert_eq!(
-            cylinder.section(&Chart::Plane(plane), Beside::Above),
-            Err(Unsupported)
+        let long = Solid::cylinder(1.m(), 4.m()).unwrap();
+        for beside in [Beside::Above, Beside::Below] {
+            assert_relative_eq!(
+                area(&long, plane, beside),
+                PI * 2f64.sqrt(),
+                max_relative = 1e-11
+            );
+        }
+        // the ends of a shorter cylinder cut off both ends of the ellipse
+        let short = Solid::cylinder(1.m(), 1.m()).unwrap();
+        let expected = 2f64.sqrt() * (0.75f64.sqrt() + 2. * 0.5f64.asin());
+        assert_relative_eq!(
+            area(&short, plane, Beside::Above),
+            expected,
+            max_relative = 1e-11
         );
-        // unless the cylinder is out of reach
-        let far = cylinder.translated(point!(9.m(), 0.m(), 0.m()));
+
+        let far = long.translated(point!(9.m(), 0.m(), 0.m()));
         assert_eq!(far.section(&Chart::Plane(plane), Beside::Above), Ok(None));
     }
 

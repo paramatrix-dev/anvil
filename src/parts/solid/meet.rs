@@ -222,8 +222,20 @@ fn plane_cylinder(
             radius,
         }]);
     };
-    if axis.direction.dot(normal).abs() > PARALLEL {
-        return Err(Unsupported);
+    let steepness = axis.direction.dot(normal);
+    if steepness.abs() > PARALLEL {
+        // a tilted plane cuts the cylinder in an ellipse around the point where it cuts the axis
+        let height = (origin - axis.origin).along(normal) / steepness;
+        let Some(uphill) = across(normal, sideways) else {
+            return Err(Unsupported);
+        };
+        return Ok(vec![Trace::Ellipse {
+            center: axis.origin + axis.direction * height,
+            major: uphill * (radius / steepness.abs()),
+            minor: sideways * radius,
+            from: Angle::new::<radian>(0.),
+            to: Angle::FULL_TURN,
+        }]);
     }
     let distance = (axis.origin - origin).along(normal);
     if distance.abs() > radius - COINCIDENCE {
@@ -302,12 +314,15 @@ fn cylinder_cylinder(
 ) -> Result<Vec<Trace>, Unsupported> {
     let between = other_axis.origin - axis.origin;
     if let Some(apart) = across(axis.direction, other_axis.direction) {
-        // axes that are not parallel only matter if the cylinders are too far apart to meet
-        return if between.along(apart).abs() > radius + other_radius - COINCIDENCE {
-            Ok(vec![])
-        } else {
-            Err(Unsupported)
-        };
+        let gap = between.along(apart).abs();
+        if gap > radius + other_radius - COINCIDENCE {
+            // the cylinders are too far apart to meet
+            return Ok(vec![]);
+        }
+        if gap > COINCIDENCE || (radius - other_radius).abs() > COINCIDENCE {
+            return Err(Unsupported);
+        }
+        return crossing_cylinders(axis, radius, other_axis);
     }
     let between = beside(between, axis.direction);
     let distance = between.norm();
@@ -336,8 +351,58 @@ fn cylinder_cylinder(
         .collect())
 }
 
+/// Return the halves of the two ellipses in which cylinders of the same size meet whose axes
+/// cross each other.
+///
+/// The ellipses cross where the cylinders only touch, which is where the halves end.
+fn crossing_cylinders(
+    axis: Axis<3>,
+    radius: Length,
+    other_axis: Axis<3>,
+) -> Result<Vec<Trace>, Unsupported> {
+    // the point where the axes cross
+    let between = other_axis.origin - axis.origin;
+    let alignment = axis.direction.dot(other_axis.direction);
+    let along = (between.along(axis.direction) - between.along(other_axis.direction) * alignment)
+        / (1. - alignment * alignment);
+    let crossing = axis.origin + axis.direction * along;
+
+    // all points at the same distance from both axes lie in two planes through the crossing
+    let [a, b] = [
+        axis.direction.components(),
+        other_axis.direction.components(),
+    ];
+    let mut halves = vec![];
+    for sign in [1., -1.] {
+        let normal =
+            Dir::<3>::try_from([0, 1, 2].map(|i| a[i] + b[i] * sign)).map_err(|_| Unsupported)?;
+        for trace in plane_cylinder(crossing, normal, axis, radius)? {
+            let Trace::Ellipse {
+                center,
+                major,
+                minor,
+                ..
+            } = trace
+            else {
+                return Err(Unsupported);
+            };
+            // the cylinders touch at the ends of the shortest diameter
+            halves.extend([-0.25, 0.25].map(|start| Trace::Ellipse {
+                center,
+                major,
+                minor,
+                from: Angle::FULL_TURN * start,
+                to: Angle::FULL_TURN * (start + 0.5),
+            }));
+        }
+    }
+    Ok(halves)
+}
+
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
+
     use approx::{assert_abs_diff_eq, assert_relative_eq};
 
     use super::super::point_on_ellipse;
@@ -455,12 +520,51 @@ mod tests {
     }
 
     #[test]
-    fn tilted_plane_through_a_cylinder_is_not_supported() {
-        let tube = cylinder(origin(), dir!(0, 0, 1), 2.);
-        assert_eq!(
-            traces(&plane(origin(), dir!(1, 0, 1)), &tube),
-            Err(Unsupported)
-        );
+    fn tilted_plane_cuts_a_cylinder_in_an_ellipse() {
+        let tube = cylinder(point!(1.m(), 0.m(), 5.m()), dir!(0, 0, 1), 2.);
+        let found = assert_on_both(&plane(point!(1.m(), 0.m(), 1.m()), dir!(1, 0, 1)), &tube, 1);
+        let Trace::Ellipse {
+            center,
+            major,
+            minor,
+            from,
+            to,
+        } = found[0]
+        else {
+            panic!("not an ellipse");
+        };
+        assert_abs_diff_eq!(center, point!(1.m(), 0.m(), 1.m()), epsilon = 1e-12);
+        assert_relative_eq!(major.norm().value, 2. * 2f64.sqrt());
+        assert_relative_eq!(minor.norm().value, 2.);
+        assert_abs_diff_eq!(major.dot(minor).value, 0., epsilon = 1e-12);
+        assert_relative_eq!((to - from).value, 2. * PI);
+    }
+
+    #[test]
+    fn cylinders_of_the_same_size_cross_in_halves_of_two_ellipses() {
+        let tube = cylinder(point!(1.m(), 2.m(), 3.m()), dir!(0, 0, 1), 1.);
+        let other = cylinder(point!(-4.m(), 2.m(), 5.m()), dir!(1, 0, 1), 1.);
+        let found = assert_on_both(&tube, &other, 4);
+        for trace in found {
+            let Trace::Ellipse {
+                center,
+                major,
+                minor,
+                from,
+                to,
+            } = trace
+            else {
+                panic!("not an ellipse");
+            };
+            // the axes cross where the other one is 7 above its origin
+            assert_abs_diff_eq!(center, point!(1.m(), 2.m(), 10.m()), epsilon = 1e-12);
+            assert_relative_eq!((to - from).value, PI);
+            // the halves end where both cylinders touch
+            for end in [from, to] {
+                let offset = point_on_ellipse(center, major, minor, end) - center;
+                assert_relative_eq!(offset.y().abs().value, 1., max_relative = 1e-12);
+            }
+        }
     }
 
     #[test]
@@ -536,10 +640,17 @@ mod tests {
     }
 
     #[test]
-    fn crossing_cylinders_are_not_supported_unless_they_are_apart() {
+    fn other_crossing_cylinders_are_not_supported_unless_they_are_apart() {
         let tube = cylinder(origin(), dir!(0, 0, 1), 1.);
         assert_eq!(
-            traces(&tube, &cylinder(origin(), dir!(1, 0, 0), 1.)),
+            traces(&tube, &cylinder(origin(), dir!(1, 0, 0), 0.5)),
+            Err(Unsupported)
+        );
+        assert_eq!(
+            traces(
+                &tube,
+                &cylinder(point!(0.m(), 0.5.m(), 0.m()), dir!(1, 0, 0), 1.)
+            ),
             Err(Unsupported)
         );
         let far = cylinder(point!(0.m(), 5.m(), 0.m()), dir!(1, 0, 0), 1.);
