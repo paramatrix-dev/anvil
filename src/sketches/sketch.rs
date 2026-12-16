@@ -188,7 +188,7 @@ impl Sketch {
         };
         self.move_to(center + Point::<2>::new([dx, dy]))
     }
-    /// Return a clone of this `Sketch` moved to a specified point.
+    /// Return a clone of this `Sketch` with the center moved to a specified point.
     ///
     /// ```rust
     /// use anvil::{IntoLength, Rectangle, point};
@@ -424,16 +424,12 @@ impl SketchAction {
             },
             SketchAction::MoveTo(loc) => match sketch {
                 Some(shape) => {
+                    let move_vec = (loc.to_3d(plane) - occt_center(&shape)).to_occt_vec();
                     let mut transform = ffi::new_transform();
-                    transform
-                        .pin_mut()
-                        .set_translation_vec(&loc.to_3d(plane).to_occt_vec());
-                    let location = ffi::TopLoc_Location_from_transform(&transform);
-
-                    let mut new_inner = ffi::TopoDS_Shape_to_owned(&shape);
-                    new_inner.pin_mut().set_global_translation(&location, false);
-
-                    Some(new_inner)
+                    transform.pin_mut().set_translation_vec(&move_vec);
+                    let mut operation =
+                        ffi::BRepBuilderAPI_Transform_ctor(&shape, &transform, false);
+                    Some(ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape()))
                 }
                 None => None,
             },
@@ -850,5 +846,36 @@ mod tests {
         let sketch = stadium().move_to(point!(3.m(), 1.m()));
         assert_eq!(sketch.scale(2.).center(), sketch.center());
         assert_relative_eq!(area(&sketch.scale(2.)), 4. * (4. + PI), max_relative = 1e-9);
+    }
+    #[test]
+    fn move_to_sketch_not_at_origin() {
+        assert_eq!(
+            Rectangle::from_corners(point!(0, 0), point!(1.m(), 1.m())).move_to(point!(0, 0)),
+            Square::from_size(1.m())
+        )
+    }
+
+    #[test]
+    fn move_to_after_rotate_keeps_rotation() {
+        assert_eq!(
+            Rectangle::from_dim(1.m(), 2.m())
+                .rotate(90.deg())
+                .move_to(point!(3.m(), 0.m())),
+            Rectangle::from_dim(2.m(), 1.m()).move_to(point!(3.m(), 0.m()))
+        )
+    }
+
+    #[test]
+    fn move_to_on_offset_plane() {
+        let plane = Plane::new(point!(1.m(), 1.m(), 1.m()), dir!(0, 1, 0), dir!(0, 0, 1)).unwrap();
+        let sketch = Rectangle::from_corners(point!(0, 0), point!(1.m(), 2.m()))
+            .move_to(point!(1.5.m(), 2.m()));
+        assert_eq!(
+            sketch.extrude(plane, 3.m()),
+            Ok(Cuboid::from_corners(
+                point!(1.m(), 2.m(), 2.m()),
+                point!(4.m(), 3.m(), 4.m())
+            ))
+        )
     }
 }
