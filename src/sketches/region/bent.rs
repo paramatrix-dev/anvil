@@ -22,13 +22,24 @@ const GAUSS_LEGENDRE: [(f64, f64); 8] = [
 ///
 /// Places where the function only touches zero count if it gets closer to zero than the
 /// tolerance.
-pub(super) fn roots(function: impl Fn(f64) -> f64, from: f64, to: f64, tolerance: f64) -> Vec<f64> {
+pub(crate) fn roots(function: impl Fn(f64) -> f64, from: f64, to: f64, tolerance: f64) -> Vec<f64> {
     let (low, high) = (from.min(to), from.max(to));
     if high <= low {
         return vec![];
     }
     let position = |step: usize| low + (high - low) * (step as f64 / STEPS as f64);
-    let values: Vec<f64> = (0..=STEPS).map(|step| function(position(step))).collect();
+    // values this close to zero are not told apart from it, because their signs are left to
+    // rounding errors
+    let settled = |value: f64| {
+        if value.abs() <= tolerance * 1e-3 {
+            0.
+        } else {
+            value
+        }
+    };
+    let values: Vec<f64> = (0..=STEPS)
+        .map(|step| settled(function(position(step))))
+        .collect();
 
     let mut found = vec![];
     for step in 0..STEPS {
@@ -44,7 +55,7 @@ pub(super) fn roots(function: impl Fn(f64) -> f64, from: f64, to: f64, tolerance
                 continue;
             };
             let beside = position(step) + (position(other) - position(step)) * 1e-6;
-            if function(beside) * values[other] < 0. {
+            if settled(function(beside)) * values[other] < 0. {
                 found.push(crossing(&function, beside, position(other)));
             }
         }
@@ -66,7 +77,7 @@ pub(super) fn roots(function: impl Fn(f64) -> f64, from: f64, to: f64, tolerance
             position(before),
             position(after),
         );
-        if value < 0. {
+        if settled(value) < 0. {
             found.push(crossing(&function, position(before), lowest));
             found.push(crossing(&function, lowest, position(after)));
         } else if value <= tolerance {
@@ -128,27 +139,44 @@ fn crossing(function: &impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
 fn minimum(function: impl Fn(f64) -> f64, from: f64, to: f64) -> (f64, f64) {
     // the values around the lowest position hardly differ, so it is found where the function
     // stops falling instead, which is where values at a distance to both sides are the same
+    let stops_falling_at = |reach: f64| {
+        let rise = |position: f64| function(position + reach) - function(position - reach);
+        let (mut low, mut high) = (from + reach, to - reach);
+        if rise(low) >= 0. {
+            return None;
+        }
+        if rise(high) <= 0. {
+            return None;
+        }
+        for _ in 0..100 {
+            let middle = (low + high) / 2.;
+            if middle <= low || middle >= high {
+                break;
+            }
+            if rise(middle) > 0. {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        Some((low + high) / 2.)
+    };
     let reach = (to - from) * 1e-3;
     let rise = |position: f64| function(position + reach) - function(position - reach);
-    let (mut low, mut high) = (from + reach, to - reach);
-    if rise(low) >= 0. {
+    if rise(from + reach) >= 0. {
         return (from, function(from));
     }
-    if rise(high) <= 0. {
+    if rise(to - reach) <= 0. {
         return (to, function(to));
     }
-    for _ in 0..100 {
-        let middle = (low + high) / 2.;
-        if middle <= low || middle >= high {
-            break;
-        }
-        if rise(middle) > 0. {
-            high = middle;
-        } else {
-            low = middle;
-        }
+    // a valley that is steeper on one side shifts the result by a distance that grows with the
+    // square of the reach, which is removed with the help of a second, shorter reach
+    let lowest = match (stops_falling_at(reach), stops_falling_at(reach / 2.)) {
+        (Some(wide), Some(narrow)) => (narrow * 4. - wide) / 3.,
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => (from + to) / 2.,
     }
-    let lowest = (low + high) / 2.;
+    .clamp(from, to);
     (lowest, function(lowest))
 }
 
@@ -223,7 +251,7 @@ fn winding_of_piece(
 mod tests {
     use core::f64::consts::{PI, TAU};
 
-    use approx::assert_relative_eq;
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
 
     use super::super::{Bend, Region, Segment, Side, Track};
     use super::*;
@@ -543,6 +571,28 @@ mod tests {
         assert_eq!(found, vec![0.]);
         let found = roots(|x| (x - 1.) * (x - 1.) - 1e-12, 0., 1., 1e-9);
         assert_eq!(found, vec![1.]);
+    }
+
+    #[test]
+    fn roots_where_a_step_only_touches_zero_up_to_rounding_errors() {
+        // the function touches zero at a quarter of the way and is hardly negative there
+        let found = roots(|x| (x - 0.75) * (x - 0.75) - 1e-17, 0., 3., 1e-9);
+        assert_eq!(found, vec![0.75]);
+    }
+
+    #[test]
+    fn roots_where_zero_is_touched_from_a_valley_with_a_steeper_side() {
+        let touching = |x: f64| (x - 0.3) * (x - 0.3) * (1. + 40. * (x - 0.3));
+        let found = roots(touching, 0.29, 1., 1e-9);
+        assert_eq!(found.len(), 1);
+        assert_abs_diff_eq!(found[0], 0.3, epsilon = 1e-11);
+    }
+
+    #[test]
+    fn roots_where_zero_is_only_passed_by_a_rounding_error() {
+        let found = roots(|x| 1e-17 - (x - 0.3) * (x - 0.3), 0., 1., 1e-9);
+        assert_eq!(found.len(), 1);
+        assert_abs_diff_eq!(found[0], 0.3, epsilon = 1e-11);
     }
 
     #[test]
