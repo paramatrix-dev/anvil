@@ -323,7 +323,12 @@ impl Sketch {
 
     /// Place the area occupied by this `Sketch` on a plane in 3D space.
     fn to_backend_region(&self, plane: Plane) -> Result<backend::Region, Error> {
-        let areas: Vec<backend::Area> = self
+        backend::Region::from_areas(&self.areas()?, plane).ok_or(Error::EmptySketch)
+    }
+
+    /// Return the separate areas of this `Sketch` with their boundaries and holes.
+    pub(crate) fn areas(&self) -> Result<Vec<backend::Area>, Error> {
+        Ok(self
             .to_region()?
             .areas()
             .iter()
@@ -331,8 +336,7 @@ impl Sketch {
                 boundary: loop_to_edges(boundary),
                 holes: holes.iter().map(loop_to_edges).collect(),
             })
-            .collect();
-        backend::Region::from_areas(&areas, plane).ok_or(Error::EmptySketch)
+            .collect())
     }
 }
 

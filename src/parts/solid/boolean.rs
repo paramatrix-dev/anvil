@@ -116,7 +116,7 @@ mod tests {
     use core::f64::consts::PI;
 
     use super::*;
-    use crate::{Axis, IntoAngle, IntoLength, Point, point};
+    use crate::{Axis, IntoAngle, IntoLength, Path, Plane, Point, point};
 
     fn cuboid(min: [f64; 3], max: [f64; 3]) -> Solid {
         Solid::cuboid(
@@ -598,5 +598,144 @@ mod tests {
         assert_eq!(upright.subtract(&tilted), Err(Failure::Unsupported));
         let beside = sphere(1., 1.);
         assert_eq!(upright.add(&beside), Err(Failure::Unsupported));
+    }
+
+    #[test]
+    fn brick_with_studs_and_a_tube() {
+        let mm = |x: f64, y: f64, z: f64| point!(x.mm(), y.mm(), z.mm());
+        let block = Solid::cuboid(mm(-8., -8., -4.8), 16.mm(), 16.mm(), 9.6.mm()).unwrap();
+        let stud = Solid::cylinder(2.4.mm(), 1.6.mm())
+            .unwrap()
+            .translated(mm(4., 4., 5.6));
+        let studs = (1..4).fold(stud.clone(), |studs, turn| {
+            let next = stud.rotated_around(Axis::<3>::z(), 90.deg() * turn as f64);
+            studs.add(&next).unwrap().unwrap()
+        });
+        let cavity = Solid::cuboid(mm(-7.4, -7.4, -5.4), 14.8.mm(), 14.8.mm(), 9.6.mm()).unwrap();
+        let tube = Solid::cylinder(3.25.mm(), 8.4.mm())
+            .unwrap()
+            .subtract(&Solid::cylinder(2.95.mm(), 8.4.mm()).unwrap())
+            .unwrap()
+            .unwrap();
+
+        let with_studs = block.add(&studs).unwrap().unwrap();
+        let hollow = with_studs.subtract(&cavity).unwrap().unwrap();
+        let brick = hollow.add(&tube);
+
+        let expected = 16. * 16. * 9.6 + 4. * PI * 2.4 * 2.4 * 1.6 - 14.8 * 14.8 * 9.
+            + PI / 4. * (6.5 * 6.5 - 5.9 * 5.9) * 8.4;
+        assert_relative_eq!(volume(&brick) * 1e9, expected, max_relative = 1e-9);
+    }
+
+    #[test]
+    fn hinge_with_holes() {
+        let profile = Path::at(point!(0, 0))
+            .line_by(0.m(), 1.m())
+            .line_by(3.5.m(), 0.m())
+            .arc_by(1.m(), 90.deg())
+            .line_by(0.m(), 1.5.m())
+            .arc_by(-3.5.m(), 180.deg())
+            .line_by(0.m(), -1.5.m())
+            .arc_by(1.m(), 90.deg())
+            .line_by(3.5.m(), 0.m())
+            .line_by(0.m(), -1.m())
+            .close();
+        let body = Solid::extrusion(&profile.areas().unwrap(), Plane::yz(), 7.m())
+            .unwrap()
+            .translated(point!(-3.5.m(), -8.m(), 0.m()));
+        let hinge_hole = Solid::cylinder(2.5.m(), 8.m())
+            .unwrap()
+            .rotated_around(Axis::<3>::y(), 90.deg())
+            .translated(point!(0.m(), 0.m(), 3.5.m()));
+        let mount_hole = Solid::cylinder(0.5.m(), 2.m()).unwrap();
+
+        let mut hinge = body.subtract(&hinge_hole).unwrap().unwrap();
+        for (x, y) in [(2.5, 7.), (2.5, -7.), (-2.5, 7.), (-2.5, -7.)] {
+            let hole = mount_hole.translated(point!(x.m(), y.m(), 0.5.m()));
+            hinge = hinge.subtract(&hole).unwrap().unwrap();
+        }
+
+        let profile_area = 16. + 2. * (1. - PI / 4.) + 7. * 2.5 + PI * 3.5 * 3.5 / 2.;
+        let expected = 7. * profile_area - 7. * PI * 2.5 * 2.5 - 4. * PI * 0.5 * 0.5;
+        assert_relative_eq!(
+            volume(&Ok(Some(hinge.clone()))),
+            expected,
+            max_relative = 1e-9
+        );
+        let center = hinge.center();
+        assert_abs_diff_eq!(center.x().value, 0., epsilon = 1e-9);
+        assert_abs_diff_eq!(center.y().value, 0., epsilon = 1e-9);
+    }
+
+    #[test]
+    fn rounded_end_of_a_bar() {
+        // the cylinder touches the sides of the bar where they end
+        let bar = cuboid([-1., -0.5, 0.], [1., 0.5, 1.]);
+        let end = cylinder(0.5, 0., 1.).translated(point!(1.m(), 0.m(), 0.m()));
+        assert_relative_eq!(volume(&bar.add(&end)), 2. + PI / 8., max_relative = 1e-12);
+        assert_relative_eq!(volume(&end.add(&bar)), 2. + PI / 8., max_relative = 1e-12);
+        assert_relative_eq!(volume(&bar.intersect(&end)), PI / 8., max_relative = 1e-12);
+        assert_relative_eq!(volume(&end.intersect(&bar)), PI / 8., max_relative = 1e-12);
+        assert_relative_eq!(
+            volume(&bar.subtract(&end)),
+            2. - PI / 8.,
+            max_relative = 1e-12
+        );
+        assert_relative_eq!(volume(&end.subtract(&bar)), PI / 8., max_relative = 1e-12);
+    }
+
+    #[test]
+    fn spheres_that_meet_at_a_right_angle() {
+        let other = sphere(0.75, 0.).translated(point!(1.25.m(), 0.m(), 0.m()));
+        assert_volumes_add_up(&sphere(1., 0.), &other, "");
+    }
+
+    /// Assert that the volumes of the combinations of two solids fit together.
+    fn assert_volumes_add_up(first: &Solid, second: &Solid, case: &str) {
+        let (both, shared) = (first.add(second), first.intersect(second));
+        let (left, right) = (first.subtract(second), second.subtract(first));
+        if [&both, &shared, &left, &right].contains(&&Err(Failure::Unsupported)) {
+            return;
+        }
+        let (size, other_size) = (
+            volume(&Ok(Some(first.clone()))),
+            volume(&Ok(Some(second.clone()))),
+        );
+        let shared = volume(&shared);
+        assert!(
+            shared > -1e-9 && shared < size.min(other_size) + 1e-9,
+            "{case}"
+        );
+        assert_abs_diff_eq!(volume(&both), size + other_size - shared, epsilon = 1e-9);
+        assert_abs_diff_eq!(volume(&left), size - shared, epsilon = 1e-9);
+        assert_abs_diff_eq!(volume(&right), other_size - shared, epsilon = 1e-9);
+    }
+
+    #[test]
+    fn volumes_add_up_for_solids_in_many_positions() {
+        let fixed = [
+            ("block", block()),
+            ("cylinder", cylinder(1., -1., 1.)),
+            ("sphere", sphere(1., 0.)),
+        ];
+        let moving = [
+            ("block", cuboid([-0.5; 3], [0.5; 3])),
+            ("cylinder", cylinder(0.5, -0.75, 0.75)),
+            ("wide cylinder", cylinder(1., -0.5, 0.5)),
+            ("sphere", sphere(0.75, 0.)),
+            ("same sphere", sphere(1., 0.)),
+        ];
+        let offsets = [-1.5, -1., -0.5, 0.25, 1., 1.25];
+        for (name, first) in &fixed {
+            for (other_name, second) in &moving {
+                for x in offsets {
+                    for z in [0., 0.5, 1.] {
+                        let moved = second.translated(point!(x.m(), 0.m(), z.m()));
+                        let case = format!("{name} and {other_name} at {x}, 0, {z}");
+                        assert_volumes_add_up(first, &moved, &case);
+                    }
+                }
+            }
+        }
     }
 }

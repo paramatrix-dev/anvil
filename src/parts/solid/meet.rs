@@ -1,5 +1,11 @@
 //! The lines and circles in which surfaces meet.
 
+use uom::si::{
+    angle::radian,
+    curvature::radian_per_meter,
+    f64::{Angle, Curvature},
+};
+
 use crate::{Axis, Dir, Length, Point, core::tolerance::COINCIDENCE, faces::Surface};
 
 use super::{Unsupported, chart::Trace};
@@ -56,6 +62,94 @@ pub(super) fn traces(first: &Surface, second: &Surface) -> Result<Vec<Trace>, Un
                 radius: other_radius,
             },
         ) => cylinder_cylinder(axis, radius, other_axis, other_radius),
+    }
+}
+
+/// Return the lines and circles along which two surfaces touch without crossing each other,
+/// in arbitrary directions.
+pub(super) fn touches(first: &Surface, second: &Surface) -> Vec<Trace> {
+    let touch = match (*first, *second) {
+        (Surface::Plane { origin, normal }, Surface::Cylinder { axis, radius })
+        | (Surface::Cylinder { axis, radius }, Surface::Plane { origin, normal }) => {
+            let distance = (axis.origin - origin).along(normal);
+            let is_touching = axis.direction.dot(normal).abs() <= PARALLEL
+                && (distance.abs() - radius).abs() <= COINCIDENCE;
+            is_touching.then_some(Trace::Line {
+                through: axis.origin - normal * distance,
+                direction: axis.direction,
+            })
+        }
+        (
+            Surface::Cylinder { axis, radius },
+            Surface::Sphere {
+                center,
+                radius: size,
+            },
+        )
+        | (
+            Surface::Sphere {
+                center,
+                radius: size,
+            },
+            Surface::Cylinder { axis, radius },
+        ) => {
+            let offset = center - axis.origin;
+            let is_touching = beside(offset, axis.direction).norm() <= COINCIDENCE
+                && (size - radius).abs() <= COINCIDENCE;
+            is_touching.then_some(Trace::Circle {
+                center: axis.origin + axis.direction * offset.along(axis.direction),
+                normal: axis.direction,
+                radius,
+            })
+        }
+        (
+            Surface::Cylinder { axis, radius },
+            Surface::Cylinder {
+                axis: other_axis,
+                radius: other_radius,
+            },
+        ) => {
+            let between = beside(other_axis.origin - axis.origin, axis.direction);
+            let distance = between.norm();
+            let toward = between.direction_from(Point::<3>::origin()).ok();
+            // the other cylinder touches from outside, from inside or from around
+            let reach = if (distance - radius - other_radius).abs() <= COINCIDENCE
+                || (distance - (radius - other_radius)).abs() <= COINCIDENCE
+            {
+                Some(radius)
+            } else if (distance - (other_radius - radius)).abs() <= COINCIDENCE {
+                Some(-radius)
+            } else {
+                None
+            };
+            let is_parallel = across(axis.direction, other_axis.direction).is_none();
+            match (toward, reach) {
+                (Some(toward), Some(reach)) if is_parallel && distance > COINCIDENCE => {
+                    Some(Trace::Line {
+                        through: axis.origin + toward * reach,
+                        direction: axis.direction,
+                    })
+                }
+                _ => None,
+            }
+        }
+        // other surfaces touch in single points at most
+        _ => None,
+    };
+    touch.into_iter().collect()
+}
+
+/// Return how strongly a surface bends away from its normal when following it in a direction
+/// that lies in the surface.
+pub(super) fn bend(surface: &Surface, direction: Dir<3>) -> Curvature {
+    let turn = Angle::new::<radian>(1.);
+    match *surface {
+        Surface::Plane { .. } => Curvature::new::<radian_per_meter>(0.),
+        Surface::Cylinder { axis, radius } => {
+            let along = direction.dot(axis.direction);
+            (turn * (1. - along * along) / radius).into()
+        }
+        Surface::Sphere { radius, .. } => (turn / radius).into(),
     }
 }
 
@@ -440,5 +534,91 @@ mod tests {
         );
         let far = cylinder(point!(0.m(), 5.m(), 0.m()), dir!(1, 0, 0), 1.);
         assert_eq!(traces(&tube, &far), Ok(vec![]));
+    }
+
+    #[test]
+    fn plane_touches_a_cylinder_in_a_line() {
+        let wall = cylinder(point!(0, 0, 0), dir!(0, 0, 1), 1.);
+        let beside = plane(point!(1.m(), 0.m(), 0.m()), dir!(1, 0, 0));
+        assert_eq!(traces(&wall, &beside), Ok(vec![]));
+        assert_eq!(
+            touches(&wall, &beside),
+            vec![Trace::Line {
+                through: point!(1.m(), 0.m(), 0.m()),
+                direction: dir!(0, 0, 1),
+            }]
+        );
+        assert_eq!(touches(&beside, &wall), touches(&wall, &beside));
+    }
+
+    #[test]
+    fn cylinders_touch_from_outside_inside_and_around() {
+        let wall = cylinder(point!(0, 0, 0), dir!(0, 0, 1), 1.);
+        let line_at = |x: f64| {
+            vec![Trace::Line {
+                through: point!(x.m(), 0.m(), 0.m()),
+                direction: dir!(0, 0, 1),
+            }]
+        };
+        assert_eq!(
+            touches(
+                &wall,
+                &cylinder(point!(3.m(), 0.m(), 0.m()), dir!(0, 0, 1), 2.)
+            ),
+            line_at(1.)
+        );
+        assert_eq!(
+            touches(
+                &wall,
+                &cylinder(point!(0.5.m(), 0.m(), 0.m()), dir!(0, 0, 1), 0.5)
+            ),
+            line_at(1.)
+        );
+        assert_eq!(
+            touches(
+                &wall,
+                &cylinder(point!(1.m(), 0.m(), 0.m()), dir!(0, 0, 1), 2.)
+            ),
+            line_at(-1.)
+        );
+        assert_eq!(
+            touches(
+                &wall,
+                &cylinder(point!(1.m(), 0.m(), 0.m()), dir!(0, 0, 1), 1.)
+            ),
+            vec![]
+        );
+        assert_eq!(touches(&wall, &wall), vec![]);
+    }
+
+    #[test]
+    fn sphere_touches_the_cylinder_around_it_in_a_circle() {
+        let wall = cylinder(point!(0, 0, 0), dir!(0, 0, 1), 1.);
+        let ball = sphere(point!(0.m(), 0.m(), 2.m()), 1.);
+        assert_eq!(
+            touches(&wall, &ball),
+            vec![Trace::Circle {
+                center: point!(0.m(), 0.m(), 2.m()),
+                normal: dir!(0, 0, 1),
+                radius: 1.m(),
+            }]
+        );
+        assert_eq!(
+            touches(&wall, &sphere(point!(0.m(), 0.m(), 2.m()), 2.)),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn surfaces_bend_across_their_axis_only() {
+        let wall = cylinder(point!(0, 0, 0), dir!(0, 0, 1), 2.);
+        let flat = plane(point!(0, 0, 0), dir!(0, 0, 1));
+        assert_relative_eq!(bend(&wall, dir!(0, 1, 0)).value, 0.5);
+        assert_abs_diff_eq!(bend(&wall, dir!(0, 0, 1)).value, 0.);
+        assert_relative_eq!(
+            bend(&sphere(point!(0, 0, 0), 4.), dir!(1, 0, 0)).value,
+            0.25
+        );
+        assert_abs_diff_eq!(bend(&flat, dir!(1, 0, 0)).value, 0.);
     }
 }

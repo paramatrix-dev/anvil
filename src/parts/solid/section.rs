@@ -11,7 +11,7 @@ use super::{
     Curve, Solid, SolidFace, Span, Unsupported,
     chart::{Chart, Trace},
     measure::perpendicular_directions,
-    meet::{across, traces},
+    meet::{across, bend, touches, traces},
 };
 
 /// The side of a surface that is outside of the solid it belongs to or the opposite one.
@@ -89,6 +89,7 @@ impl Solid {
 
         let mut pieces: Vec<Segment> = vec![];
         let mut is_incomplete = false;
+        let mut dips: Vec<Span> = vec![];
         for face in &self.faces {
             let traces = match traces(&surface, &face.surface) {
                 Ok(traces) => traces,
@@ -110,28 +111,51 @@ impl Solid {
                     continue;
                 }
             };
-            if traces.is_empty() {
+            let touching = touches(&surface, &face.surface);
+            if traces.is_empty() && touching.is_empty() {
                 continue;
             }
             let Some((face_chart, region)) = self.face_region(face) else {
                 continue;
             };
-            for trace in traces {
-                let Some(trace) = with_inside_on_the_left(trace, chart, &face_chart) else {
-                    continue;
-                };
+            let clipped = |trace: Trace| -> Result<Vec<Span>, Unsupported> {
                 let track = face_chart.track_of(trace).ok_or(Unsupported)?;
                 let spans = region.clip(track, side).into_iter().map(|piece| Span {
                     start: face_chart.lift(piece.start()),
                     end: face_chart.lift(piece.end()),
                     curve: trace.curve(),
                 });
-                pieces.extend(
-                    spans
-                        .filter(|span| !span.start.is_close_to(span.end))
-                        .flat_map(|span| chart.segments_of(span)),
-                );
+                Ok(spans
+                    .filter(|span| !span.start.is_close_to(span.end))
+                    .collect())
+            };
+            for trace in touching {
+                if !pokes_through(trace, chart, &face_chart, beside) {
+                    continue;
+                }
+                // the surface dips through the face on both sides of where they touch
+                dips.extend(clipped(trace)?);
+                dips.extend(clipped(trace.reversed())?);
             }
+            for trace in traces {
+                let Some(trace) = with_inside_on_the_left(trace, chart, &face_chart) else {
+                    continue;
+                };
+                let spans = clipped(trace)?;
+                pieces.extend(spans.into_iter().flat_map(|span| chart.segments_of(span)));
+            }
+        }
+        // dipping through on both sides of a curve leaves nothing but the curve outside, which
+        // only shows where the faces end at the curve
+        for (index, dip) in dips.iter().enumerate() {
+            let others: Vec<Span> = dips
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, other)| *other)
+                .collect();
+            let left = without_overlap(dip, &others);
+            pieces.extend(left.into_iter().flat_map(|span| chart.segments_of(span)));
         }
         pieces.extend(chart.closing(&pieces));
 
@@ -266,6 +290,62 @@ impl Solid {
             high: pick(Length::max) + margin,
         })
     }
+}
+
+/// Return true if a surface that touches a face along a curve crosses it right next to the
+/// curve, once it is moved by a negligible distance to a side, in a way that leaves the surface
+/// inside of the solid of the face further away from the curve.
+fn pokes_through(trace: Trace, surface: &Chart, face: &Chart, beside: Beside) -> bool {
+    let relative_bend = || {
+        let point = trace.sample()?;
+        let (outward, face_outward) = (surface.outward_at(point)?, face.outward_at(point)?);
+        let sideways = across(outward, trace.direction_at(point)?)?;
+        let bend_of = |chart: &Chart| {
+            let normal = chart.surface().normal_at(point)?;
+            Some(bend(&chart.surface(), sideways) * normal.dot(outward))
+        };
+        Some((
+            (bend_of(surface)? - bend_of(face)?).value,
+            outward.dot(face_outward),
+        ))
+    };
+    let Some((bend, alignment)) = relative_bend() else {
+        return false;
+    };
+    match beside {
+        Beside::Above => bend > 0. && alignment > 0.,
+        Beside::Below => bend < 0. && alignment < 0.,
+    }
+}
+
+/// Return the parts of a span that are not covered by other spans.
+fn without_overlap(span: &Span, others: &[Span]) -> Vec<Span> {
+    let mut left = vec![];
+    {
+        let mut cuts = vec![0., 1.];
+        cuts.extend(
+            others
+                .iter()
+                .flat_map(|other| [other.start, other.end])
+                .filter_map(|point| span.position_of(point)),
+        );
+        cuts.sort_by(f64::total_cmp);
+        for pair in cuts.windows(2) {
+            let middle = span.point_at((pair[0] + pair[1]) / 2.);
+            let is_covered = others
+                .iter()
+                .any(|other| other.position_of(middle).is_some());
+            let part = Span {
+                start: span.point_at(pair[0]),
+                end: span.point_at(pair[1]),
+                curve: span.curve,
+            };
+            if !is_covered && !part.start.is_close_to(part.end) {
+                left.push(part);
+            }
+        }
+    }
+    left
 }
 
 /// Return a rectangle with some distance around segments.

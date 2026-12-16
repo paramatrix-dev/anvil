@@ -462,7 +462,8 @@ impl Chart {
         let sweep = span.sweep().get::<radian>();
         let mut cuts = vec![0.];
         let amplitude = (cosine_part * cosine_part + sine_part * sine_part).sqrt();
-        if amplitude > constant_part.abs() {
+        // a circle that only touches the end of the map does not cross it
+        if amplitude > constant_part.abs() + COINCIDENCE {
             let base = sine_part.atan2(cosine_part).get::<radian>();
             let ratio: f64 = (-constant_part / amplitude).into();
             let mut crossings: Vec<f64> = [base + ratio.acos(), base - ratio.acos()]
@@ -476,7 +477,14 @@ impl Chart {
         cuts.push(sweep);
 
         cuts.windows(2)
-            .filter(|pair| height_at((pair[0] + pair[1]) / 2.) > Length::new::<meter>(0.))
+            .filter(|pair| {
+                // where a piece only touches the end of the map, it is neither inside nor outside
+                let clearest = [0.25, 0.5, 0.75]
+                    .map(|share| height_at(pair[0] + (pair[1] - pair[0]) * share))
+                    .into_iter()
+                    .max_by(|a, b| a.abs().value.total_cmp(&b.abs().value));
+                clearest.is_some_and(|height| height > Length::new::<meter>(0.))
+            })
             .map(|pair| Span {
                 start: span.point_at(pair[0] / sweep),
                 end: span.point_at(pair[1] / sweep),
