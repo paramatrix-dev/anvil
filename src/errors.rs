@@ -50,6 +50,55 @@ impl From<Failure> for Error {
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Under construction")
+        match self {
+            Self::DisjointSketch => write!(f, "the sketch consists of separate areas"),
+            Self::EmptyPart => write!(f, "the part is empty"),
+            Self::EmptySketch => write!(f, "the sketch is empty"),
+            Self::FailedCombination => {
+                write!(f, "combining the parts did not result in a closed part")
+            }
+            Self::StepWrite(path) => {
+                write!(f, "could not write a STEP file to {}", path.display())
+            }
+            Self::StlWrite(path) => write!(f, "could not write an STL file to {}", path.display()),
+            Self::Triangulation => write!(f, "the shape can not be divided into triangles"),
+            Self::UnsupportedCombination => {
+                write!(f, "the parts meet in a way that is not supported yet")
+            }
+            Self::VectorsNotOrthogonal(first, second) => {
+                write!(
+                    f,
+                    "the directions {first:?} and {second:?} are not orthogonal"
+                )
+            }
+            Self::ZeroVector => write!(f, "a vector without a length has no direction"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parts::Failure;
+
+    #[test]
+    fn messages_name_what_went_wrong() {
+        assert_eq!(Error::EmptyPart.to_string(), "the part is empty");
+        assert_eq!(
+            Error::StlWrite(PathBuf::from("/tmp/part.stl")).to_string(),
+            "could not write an STL file to /tmp/part.stl"
+        );
+    }
+
+    #[test]
+    fn unsupported_combinations_are_told_apart_from_failed_ones() {
+        assert_eq!(
+            Error::from(Failure::Unsupported),
+            Error::UnsupportedCombination
+        );
+        assert_ne!(
+            Error::UnsupportedCombination.to_string(),
+            Error::FailedCombination.to_string()
+        );
     }
 }
