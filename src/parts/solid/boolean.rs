@@ -11,7 +11,8 @@ enum Operation {
 /// The reason why two solids could not be combined.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Failure {
-    /// Surfaces of the solids meet in a curve that is neither a line nor a circle.
+    /// Surfaces of the solids meet in a way that can not be followed, like round surfaces that
+    /// touch in a single point.
     Unsupported,
     /// The faces of the result do not enclose a volume.
     Broken(Defect),

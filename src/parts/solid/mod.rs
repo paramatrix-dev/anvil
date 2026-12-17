@@ -348,7 +348,8 @@ pub(crate) enum Defect {
     EdgeNotShared(EdgeId),
 }
 
-/// The error for solids whose surfaces meet in a curve that is neither a line nor a circle.
+/// The error for solids whose surfaces meet in a way that can not be followed, like round
+/// surfaces that touch in a single point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Unsupported;
 

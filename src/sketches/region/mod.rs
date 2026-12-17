@@ -1,7 +1,7 @@
 //! Closed shapes in 2D space bounded by lines and arcs.
 //!
-//! This is a small geometry kernel of its own: all operations on a `Sketch` that do not leave the
-//! sketch plane are computed here instead of by the 3D backend.
+//! All operations on a `Sketch` that do not leave the sketch plane are computed here. Solids use
+//! the same operations for the areas their faces cover on their surfaces.
 
 mod bent;
 mod boolean;
