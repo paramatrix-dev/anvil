@@ -209,7 +209,7 @@ impl Solid {
     }
 
     /// Return true if a point that does not lie on a face is inside this `Solid`.
-    fn contains(&self, point: Point<3>) -> Result<bool, Unsupported> {
+    pub(super) fn contains(&self, point: Point<3>) -> Result<bool, Unsupported> {
         // any plane through the point shows if it is inside, but only planes along or across
         // the axes of cylinders cut them in lines and circles
         let mut normals = vec![Dir::<3>::try_from([0.36, 0.48, 0.8]).map_err(|_| Unsupported)?];

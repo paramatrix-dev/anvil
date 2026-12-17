@@ -1,6 +1,6 @@
 use crate::{Dir, Point, core::tolerance::COINCIDENCE, faces::Surface};
 
-use super::{FaceId, Solid, SolidFace};
+use super::{EdgeId, FaceId, Solid, SolidEdge, SolidFace, VertexId};
 
 /// The largest difference between the components of two directions that count as the same.
 const SAME_DIRECTION: f64 = 1e-9;
@@ -43,6 +43,81 @@ impl Solid {
         }
         groups.retain(|group| !group.is_empty());
         groups
+    }
+
+    /// Return the closed shells this `Solid` consists of, which are the faces that are
+    /// connected by edges.
+    ///
+    /// Every shell is returned as a solid of its own. The volume of shells around voids, like a
+    /// bubble in a body, is negative.
+    pub(crate) fn shells(&self) -> Vec<Self> {
+        let mut shell_of_face: Vec<Option<usize>> = vec![None; self.faces.len()];
+        let mut users: Vec<Vec<usize>> = vec![vec![]; self.edges.len()];
+        for (index, face) in self.faces.iter().enumerate() {
+            for edge_use in face.boundaries.iter().flatten() {
+                users[edge_use.edge.0].push(index);
+            }
+        }
+        let mut shell_count = 0;
+        for first in 0..self.faces.len() {
+            if shell_of_face[first].is_some() {
+                continue;
+            }
+            let mut pending = vec![first];
+            while let Some(face) = pending.pop() {
+                if shell_of_face[face].replace(shell_count).is_some() {
+                    continue;
+                }
+                let edges = self.faces[face].boundaries.iter().flatten();
+                pending.extend(edges.flat_map(|edge_use| users[edge_use.edge.0].iter().copied()));
+            }
+            shell_count += 1;
+        }
+
+        (0..shell_count)
+            .map(|shell| {
+                // the vertices and edges of the shell with their positions in its own lists
+                let mut vertices: Vec<usize> = vec![];
+                let mut edges: Vec<usize> = vec![];
+                let position_in = |list: &mut Vec<usize>, item: usize| {
+                    list.iter()
+                        .position(|other| *other == item)
+                        .unwrap_or_else(|| {
+                            list.push(item);
+                            list.len() - 1
+                        })
+                };
+                let mut faces = vec![];
+                for (_, face) in (self.faces.iter().enumerate())
+                    .filter(|(index, _)| shell_of_face[*index] == Some(shell))
+                {
+                    let mut face = face.clone();
+                    for edge_use in face.boundaries.iter_mut().flatten() {
+                        edge_use.edge = EdgeId(position_in(&mut edges, edge_use.edge.0));
+                    }
+                    faces.push(face);
+                }
+                let edges = edges
+                    .iter()
+                    .map(|edge| {
+                        let edge = self.edges[*edge];
+                        SolidEdge {
+                            start: VertexId(position_in(&mut vertices, edge.start.0)),
+                            end: VertexId(position_in(&mut vertices, edge.end.0)),
+                            curve: edge.curve,
+                        }
+                    })
+                    .collect();
+                Self {
+                    vertices: vertices
+                        .iter()
+                        .map(|vertex| self.vertices[*vertex])
+                        .collect(),
+                    edges,
+                    faces,
+                }
+            })
+            .collect()
     }
 }
 
@@ -106,6 +181,8 @@ fn distance_to_line(point: Point<3>, origin: Point<3>, direction: Dir<3>) -> cra
 
 #[cfg(test)]
 mod tests {
+    use approx::assert_relative_eq;
+
     use super::*;
     use crate::{Axis, IntoAngle, IntoLength, point};
 
@@ -173,6 +250,34 @@ mod tests {
     fn merged_blocks_have_no_faces_along_their_seam() {
         let solid = cube(0.).add(&cube(1.)).unwrap().unwrap();
         assert_eq!(solid.face_groups().len(), 6);
+    }
+
+    #[test]
+    fn shells_are_the_separate_bodies() {
+        let solid = cube(0.).add(&cube(5.)).unwrap().unwrap();
+        let shells = solid.shells();
+        assert_eq!(shells.len(), 2);
+        for shell in shells {
+            assert_eq!(shell.validate(), Ok(()));
+            assert_eq!(shell.vertices().len(), 8);
+            assert_relative_eq!(shell.volume().value, 1., max_relative = 1e-9);
+        }
+    }
+
+    #[test]
+    fn shell_around_a_void_has_a_negative_volume() {
+        let bubble = Solid::sphere(0.25.m())
+            .unwrap()
+            .translated(point!(0.5.m(), 0.5.m(), 0.5.m()));
+        let solid = cube(0.).subtract(&bubble).unwrap().unwrap();
+        let volumes: Vec<f64> = solid.shells().iter().map(|s| s.volume().value).collect();
+        assert_eq!(volumes.len(), 2);
+        assert_relative_eq!(
+            volumes[0] + volumes[1],
+            solid.volume().value,
+            max_relative = 1e-9
+        );
+        assert!(volumes.iter().any(|volume| *volume < 0.));
     }
 
     #[test]
