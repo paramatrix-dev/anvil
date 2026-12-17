@@ -6,6 +6,7 @@ mod bow;
 mod chart;
 mod crossing;
 mod extrude;
+mod group;
 mod measure;
 mod meet;
 mod primitives;
