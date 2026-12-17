@@ -62,9 +62,12 @@ mod tests {
 
     #[test]
     fn centre_of_l_shape() {
-        let part = Cuboid::from_corners(point!(0, 0, 0), point!(2.m(), 1.m(), 1.m())).add(
-            &Cuboid::from_corners(point!(0.m(), 1.m(), 0.m()), point!(1.m(), 2.m(), 1.m())),
-        );
+        let part = Cuboid::from_corners(point!(0, 0, 0), point!(2.m(), 1.m(), 1.m()))
+            .add(&Cuboid::from_corners(
+                point!(0.m(), 1.m(), 0.m()),
+                point!(1.m(), 2.m(), 1.m()),
+            ))
+            .unwrap();
         assert_relative_eq!(
             part.center().unwrap(),
             point!((2.5 / 3.).m(), (2.5 / 3.).m(), 0.5.m()),
@@ -74,10 +77,12 @@ mod tests {
 
     #[test]
     fn centre_of_hemisphere() {
-        let hemisphere = Sphere::from_radius(1.m()).intersect(&Cuboid::from_corners(
-            point!(-2.m(), -2.m(), 0.m()),
-            point!(2.m(), 2.m(), 2.m()),
-        ));
+        let hemisphere = Sphere::from_radius(1.m())
+            .intersect(&Cuboid::from_corners(
+                point!(-2.m(), -2.m(), 0.m()),
+                point!(2.m(), 2.m(), 2.m()),
+            ))
+            .unwrap();
         assert_relative_eq!(
             hemisphere.center().unwrap(),
             point!(0.m(), 0.m(), 0.375.m()),

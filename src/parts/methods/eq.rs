@@ -4,7 +4,9 @@ impl PartialEq for Part {
     fn eq(&self, other: &Self) -> bool {
         match (&self.inner, &other.inner) {
             (Some(_), Some(_)) => {
-                let intersection = self.intersect(other);
+                let Ok(intersection) = self.intersect(other) else {
+                    return false;
+                };
 
                 (intersection.volume() - self.volume()).abs() < intersection.volume() * 1e-7
                     && (intersection.volume() - other.volume()).abs() < intersection.volume() * 1e-7

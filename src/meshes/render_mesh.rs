@@ -465,7 +465,9 @@ mod tests {
 
     #[test]
     fn part_with_hole() {
-        let part = Cube::from_size(2.m()).subtract(&Cylinder::from_radius(0.5.m(), 4.m()));
+        let part = Cube::from_size(2.m())
+            .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
+            .unwrap();
         let mesh = RenderMesh::try_from((part, 1.mm())).unwrap();
         let cube_area = 24.;
         let removed_discs = 2. * f64::consts::PI * 0.25;

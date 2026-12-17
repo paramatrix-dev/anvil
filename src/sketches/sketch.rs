@@ -613,10 +613,8 @@ mod tests {
         assert_relative_eq!(area(&sketch), 4. - PI / 4., max_relative = 1e-9);
         assert_eq!(
             sketch.extrude(Plane::xy(), 1.m()),
-            Ok(
-                Cuboid::from_corners(point!(-1.m(), -1.m(), 0.m()), point!(1.m(), 1.m(), 1.m()))
-                    .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
-            )
+            Cuboid::from_corners(point!(-1.m(), -1.m(), 0.m()), point!(1.m(), 1.m(), 1.m()))
+                .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
         )
     }
 

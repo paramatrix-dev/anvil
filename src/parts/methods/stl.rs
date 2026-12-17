@@ -127,7 +127,9 @@ mod tests {
 
     #[test]
     fn part_with_hole_is_watertight() {
-        let part = Cube::from_size(2.m()).subtract(&Cylinder::from_radius(0.5.m(), 4.m()));
+        let part = Cube::from_size(2.m())
+            .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
+            .unwrap();
         let triangles = triangles(&part);
         assert_watertight(&triangles);
         assert_relative_eq!(

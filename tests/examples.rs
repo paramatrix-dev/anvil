@@ -21,7 +21,10 @@ fn lego_brick_volume() {
     let cavity_volume = 14.8 * 14.8 * 9.;
     let tube_volume = PI / 4. * (6.5 * 6.5 - 5.9 * 5.9) * 8.4;
     assert_relative_eq!(
-        lego::construct().volume().get::<cubic_millimeter>(),
+        lego::construct()
+            .unwrap()
+            .volume()
+            .get::<cubic_millimeter>(),
         block_volume + studs_volume - cavity_volume + tube_volume,
         max_relative = 1e-6
     );
@@ -37,7 +40,7 @@ fn hinge_volume() {
     let hinge_hole_volume = 7. * PI * 2.5 * 2.5;
     let mount_holes_volume = 4. * PI * 0.5 * 0.5;
     assert_relative_eq!(
-        hinge::construct().volume().get::<cubic_meter>(),
+        hinge::construct().unwrap().volume().get::<cubic_meter>(),
         profile_volume - hinge_hole_volume - mount_holes_volume,
         max_relative = 1e-6
     );
@@ -45,7 +48,7 @@ fn hinge_volume() {
 
 #[test]
 fn hinge_is_centered_and_sits_on_xy_plane() {
-    let hinge = hinge::construct();
+    let hinge = hinge::construct().unwrap();
     let center = hinge.center().unwrap();
     let below_xy_plane = Cuboid::from_corners(
         point!(-100.m(), -100.m(), -100.m()),
@@ -53,10 +56,11 @@ fn hinge_is_centered_and_sits_on_xy_plane() {
     );
     assert_eq!(center.x(), 0.m());
     assert_eq!(center.y(), 0.m());
-    assert!(hinge.intersect(&below_xy_plane).is_empty());
+    assert!(hinge.intersect(&below_xy_plane).unwrap().is_empty());
     assert!(
         !hinge
             .intersect(&below_xy_plane.move_by(0.m(), 0.m(), 0.01.m()))
+            .unwrap()
             .is_empty()
     );
 }

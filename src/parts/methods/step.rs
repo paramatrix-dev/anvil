@@ -84,7 +84,9 @@ mod tests {
 
     #[test]
     fn curved_part() {
-        let part = Cube::from_size(2.m()).subtract(&Cylinder::from_radius(0.5.m(), 4.m()));
+        let part = Cube::from_size(2.m())
+            .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
+            .unwrap();
         let content = step_content(&part);
         assert_eq!(content.matches("ADVANCED_FACE").count(), 7);
         assert!(content.contains("CYLINDRICAL_SURFACE"));

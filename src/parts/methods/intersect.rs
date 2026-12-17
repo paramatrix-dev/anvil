@@ -1,4 +1,4 @@
-use crate::Part;
+use crate::{Error, Part};
 
 impl Part {
     /// Return the `Part` that is created from the overlapping volume between this one and another.
@@ -9,17 +9,18 @@ impl Part {
     /// let cuboid1 = Cuboid::from_dim(5.m(), 5.m(), 1.m());
     /// let cuboid2 = Cuboid::from_dim(1.m(), 1.m(), 5.m());
     /// assert_eq!(
-    ///     cuboid1.intersect(&cuboid2),
+    ///     cuboid1.intersect(&cuboid2)?,
     ///     Cuboid::from_dim(1.m(), 1.m(), 1.m())
-    /// )
+    /// );
+    /// # Ok::<(), anvil::Error>(())
     /// ```
-    pub fn intersect(&self, other: &Self) -> Self {
-        match (&self.inner, &other.inner) {
+    pub fn intersect(&self, other: &Self) -> Result<Self, Error> {
+        Ok(match (&self.inner, &other.inner) {
             (Some(self_inner), Some(other_inner)) => {
                 Self::from_solid(self_inner.intersect(other_inner))
             }
             _ => Part { inner: None },
-        }
+        })
     }
 }
 
@@ -45,43 +46,54 @@ mod tests {
 
     #[test]
     fn disjoint_parts() {
-        let intersection = unit_cube_at(0., 0., 0.).intersect(&unit_cube_at(5., 5., 5.));
+        let intersection = unit_cube_at(0., 0., 0.)
+            .intersect(&unit_cube_at(5., 5., 5.))
+            .unwrap();
         assert!(intersection.is_empty());
         assert_eq!(volume(&intersection), 0.);
     }
 
     #[test]
     fn parts_touching_on_a_face() {
-        let intersection = unit_cube_at(0., 0., 0.).intersect(&unit_cube_at(1., 0., 0.));
+        let intersection = unit_cube_at(0., 0., 0.)
+            .intersect(&unit_cube_at(1., 0., 0.))
+            .unwrap();
         assert!(intersection.is_empty());
     }
 
     #[test]
     fn contained_part_is_returned() {
         let small = Sphere::from_radius(0.5.m());
-        assert_eq!(Cube::from_size(2.m()).intersect(&small), small);
+        assert_eq!(Cube::from_size(2.m()).intersect(&small).unwrap(), small);
     }
 
     #[test]
     fn is_commutative() {
         let sphere = Sphere::from_radius(1.m());
         let cube = unit_cube_at(0., 0., 0.);
-        assert_eq!(sphere.intersect(&cube), cube.intersect(&sphere));
+        assert_eq!(
+            sphere.intersect(&cube).unwrap(),
+            cube.intersect(&sphere).unwrap()
+        );
     }
 
     #[test]
     fn sphere_octant() {
-        let octant = Sphere::from_radius(1.m()).intersect(&Cuboid::from_corners(
-            point!(0, 0, 0),
-            point!(2.m(), 2.m(), 2.m()),
-        ));
+        let octant = Sphere::from_radius(1.m())
+            .intersect(&Cuboid::from_corners(
+                point!(0, 0, 0),
+                point!(2.m(), 2.m(), 2.m()),
+            ))
+            .unwrap();
         assert_relative_eq!(volume(&octant), PI / 6., max_relative = 1e-6);
     }
 
     #[test]
     fn rotated_cubes_form_octagonal_prism() {
         let cube = Cube::from_size(1.m());
-        let prism = cube.intersect(&cube.rotate_around(Axis::<3>::z(), 45.deg()));
+        let prism = cube
+            .intersect(&cube.rotate_around(Axis::<3>::z(), 45.deg()))
+            .unwrap();
         assert_relative_eq!(
             volume(&prism),
             2. * (f64::sqrt(2.) - 1.),
@@ -93,38 +105,47 @@ mod tests {
     #[test]
     fn perpendicular_cylinders_form_steinmetz_solid() {
         let cylinder = Cylinder::from_radius(1.m(), 4.m());
-        let solid = cylinder.intersect(&cylinder.rotate_around(Axis::<3>::x(), 90.deg()));
+        let solid = cylinder
+            .intersect(&cylinder.rotate_around(Axis::<3>::x(), 90.deg()))
+            .unwrap();
         assert_relative_eq!(volume(&solid), 16. / 3., max_relative = 1e-6);
     }
 
     #[test]
     fn overlapping_spheres_form_lens() {
         let sphere = Sphere::from_radius(1.m());
-        let lens = sphere.intersect(&sphere.move_to(point!(1.m(), 0.m(), 0.m())));
+        let lens = sphere
+            .intersect(&sphere.move_to(point!(1.m(), 0.m(), 0.m())))
+            .unwrap();
         assert_relative_eq!(volume(&lens), 5. * PI / 12., max_relative = 1e-6);
     }
 
     #[test]
     fn far_from_origin() {
-        let intersection =
-            unit_cube_at(1000., 1000., 1000.).intersect(&unit_cube_at(1000.5, 1000., 1000.));
+        let intersection = unit_cube_at(1000., 1000., 1000.)
+            .intersect(&unit_cube_at(1000.5, 1000., 1000.))
+            .unwrap();
         assert_relative_eq!(volume(&intersection), 0.5, max_relative = 1e-6);
     }
 
     #[test]
     fn empty_operands() {
         let cube = Cube::from_size(1.m());
-        assert_eq!(cube.intersect(&Part::empty()), Part::empty());
-        assert_eq!(Part::empty().intersect(&cube), Part::empty());
+        assert_eq!(cube.intersect(&Part::empty()).unwrap(), Part::empty());
+        assert_eq!(Part::empty().intersect(&cube).unwrap(), Part::empty());
     }
     #[test]
     fn disjoint_parts_give_empty_part() {
         assert_eq!(
-            unit_cube_at(0., 0., 0.).intersect(&unit_cube_at(5., 5., 5.)),
+            unit_cube_at(0., 0., 0.)
+                .intersect(&unit_cube_at(5., 5., 5.))
+                .unwrap(),
             Part::empty()
         );
         assert_eq!(
-            unit_cube_at(0., 0., 0.).intersect(&unit_cube_at(1., 0., 0.)),
+            unit_cube_at(0., 0., 0.)
+                .intersect(&unit_cube_at(1., 0., 0.))
+                .unwrap(),
             Part::empty()
         );
     }

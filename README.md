@@ -19,7 +19,7 @@ to your Cargo.toml `[dependencies]` section.
 
 # Usage
 
-The two main structs in Anvil are `anvil::Part` for 3D and `anvil::Sketch` for 2D models. Both have primitive constructor-structs like `anvil::Cuboid` for `Part` or `anvil::Rectangle` for `Sketch` which can be further designed with operations like `add`, `subtract`, and `interface`. This is how you would create a 2x2 Lego brick in Anvil:
+The two main structs in Anvil are `anvil::Part` for 3D and `anvil::Sketch` for 2D models. Both have primitive constructor-structs like `anvil::Cuboid` for `Part` or `anvil::Rectangle` for `Sketch` which can be further designed with operations like `add`, `subtract`, and `intersect`. This is how you would create a 2x2 Lego brick in Anvil:
 ```rust
 use anvil::{Axis, Cuboid, Cylinder, IntoLength, Part, point};
 
@@ -40,14 +40,14 @@ let studs = Cylinder::from_diameter(stud_diameter, stud_height)
         stud_distance / 2.,
         (block_height + stud_height) / 2.
     ))
-    .circular_pattern(Axis::<3>::z(), 4);
+    .circular_pattern(Axis::<3>::z(), 4)?;
 let inner_block = Cuboid::from_dim(hollow_block_width, hollow_block_width, block_height)
     .move_to(point!(0.m(), 0.m(), thickness * -0.5));
 let inner_tube = Cylinder::from_diameter(tube_diameter, block_height - thickness).subtract(
     &Cylinder::from_diameter(tube_diameter - thickness / 2., block_height - thickness),
-);
+)?;
 
-let part = block.add(&studs).subtract(&inner_block).add(&inner_tube);
+let part = block.add(&studs)?.subtract(&inner_block)?.add(&inner_tube)?;
 ```
 ![](/examples/00_lego.png)
 
