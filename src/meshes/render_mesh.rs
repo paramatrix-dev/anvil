@@ -169,7 +169,7 @@ impl TryFrom<Face> for RenderMesh {
 impl TryFrom<(Face, Length)> for RenderMesh {
     type Error = Error;
     fn try_from((face, tolerance): (Face, Length)) -> Result<Self, Self::Error> {
-        face.0.mesh(tolerance)
+        face.mesh(tolerance)
     }
 }
 impl TryFrom<Part> for RenderMesh {
@@ -296,7 +296,7 @@ mod tests {
                     point!(1.m(), 1.m(), 0.m()),
                     point!(0.m(), 1.m(), 0.m()),
                 ],
-                indices: vec![[0, 1, 2], [0, 2, 3]],
+                indices: vec![[0, 1, 3], [1, 2, 3]],
                 normals: vec![dir!(0, 0, 1), dir!(0, 0, 1), dir!(0, 0, 1), dir!(0, 0, 1)],
                 uvs: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]
             }
@@ -317,113 +317,54 @@ mod tests {
         let cube = Cube::from_size(1.m())
             .rotate_around(Axis::<3>::x(), 45.deg())
             .rotate_around(Axis::<3>::z(), 45.deg());
-        let mesh =
-            RenderMesh::try_from(cube.faces().collect::<Vec<Face>>().first().unwrap().clone())
-                .unwrap();
-        for normal in mesh.normals {
-            assert_relative_eq!(normal, dir!(-1, -1, 0))
+        let mut normals = vec![];
+        for face in cube.faces() {
+            let mesh = RenderMesh::try_from(face).unwrap();
+            for normal in mesh.normals() {
+                assert_relative_eq!(*normal, mesh.normals()[0]);
+            }
+            normals.push(mesh.normals()[0]);
         }
+        let left_side = dir!(-1, -1, 0);
+        assert!(normals.iter().any(|n| n.dot(left_side) > 1. - 1e-9));
+        assert!(normals.iter().any(|n| n.dot(left_side) < -1. + 1e-9));
     }
 
     #[test]
     fn cube() {
-        let cube_mesh = RenderMesh::try_from(Cube::from_size(2.m()))
-            .unwrap()
-            .sorted();
-        assert_eq!(
-            cube_mesh.points(),
-            &vec![
-                // -x face
-                point!(-1.m(), -1.m(), -1.m()),
-                point!(-1.m(), -1.m(), 1.m()),
-                point!(-1.m(), 1.m(), -1.m()),
-                point!(-1.m(), 1.m(), 1.m()),
-                // +x face
-                point!(1.m(), -1.m(), -1.m()),
-                point!(1.m(), -1.m(), 1.m()),
-                point!(1.m(), 1.m(), -1.m()),
-                point!(1.m(), 1.m(), 1.m()),
-                // -y face
-                point!(-1.m(), -1.m(), -1.m()),
-                point!(1.m(), -1.m(), -1.m()),
-                point!(-1.m(), -1.m(), 1.m()),
-                point!(1.m(), -1.m(), 1.m()),
-                // +y face
-                point!(-1.m(), 1.m(), -1.m()),
-                point!(1.m(), 1.m(), -1.m()),
-                point!(-1.m(), 1.m(), 1.m()),
-                point!(1.m(), 1.m(), 1.m()),
-                // -z face
-                point!(-1.m(), -1.m(), -1.m()),
-                point!(-1.m(), 1.m(), -1.m()),
-                point!(1.m(), -1.m(), -1.m()),
-                point!(1.m(), 1.m(), -1.m()),
-                // +z face
-                point!(-1.m(), -1.m(), 1.m()),
-                point!(-1.m(), 1.m(), 1.m()),
-                point!(1.m(), -1.m(), 1.m()),
-                point!(1.m(), 1.m(), 1.m()),
-            ]
-        );
-        assert_eq!(
-            cube_mesh.indices(),
-            &vec![
-                // -x face
-                [0, 1, 2],
-                [1, 2, 3],
-                // +x face
-                [4, 5, 6],
-                [5, 6, 7],
-                // -y face
-                [8, 9, 11],
-                [8, 10, 11],
-                // +y face
-                [12, 13, 15],
-                [12, 14, 15],
-                // -z face
-                [16, 17, 19],
-                [16, 18, 19],
-                // +z face
-                [20, 21, 23],
-                [20, 22, 23],
-            ]
-        );
-        assert_eq!(
-            cube_mesh.normals(),
-            &vec![
-                // -x face
-                dir!(-1, 0, 0),
-                dir!(-1, 0, 0),
-                dir!(-1, 0, 0),
-                dir!(-1, 0, 0),
-                // +x face
-                dir!(1, 0, 0),
-                dir!(1, 0, 0),
-                dir!(1, 0, 0),
-                dir!(1, 0, 0),
-                // -y face
-                dir!(0, -1, 0),
-                dir!(0, -1, 0),
-                dir!(0, -1, 0),
-                dir!(0, -1, 0),
-                // +y face
-                dir!(0, 1, 0),
-                dir!(0, 1, 0),
-                dir!(0, 1, 0),
-                dir!(0, 1, 0),
-                // -z face
-                dir!(0, 0, -1),
-                dir!(0, 0, -1),
-                dir!(0, 0, -1),
-                dir!(0, 0, -1),
-                // +z face
-                dir!(0, 0, 1),
-                dir!(0, 0, 1),
-                dir!(0, 0, 1),
-                dir!(0, 0, 1),
-            ]
-        )
+        let mesh = RenderMesh::try_from(Cube::from_size(2.m())).unwrap();
+        assert_eq!(mesh.points().len(), 24);
+        assert_eq!(mesh.indices().len(), 12);
+
+        // every side has its own four corners, which all face the way the side does
+        let sides = [
+            dir!(-1, 0, 0),
+            dir!(1, 0, 0),
+            dir!(0, -1, 0),
+            dir!(0, 1, 0),
+            dir!(0, 0, -1),
+            dir!(0, 0, 1),
+        ];
+        for side in sides {
+            let corners: Vec<[f64; 3]> = (mesh.points().iter().zip(mesh.normals()))
+                .filter(|(_, normal)| **normal == side)
+                .map(|(point, _)| coordinates(*point))
+                .collect();
+            assert_eq!(corners.len(), 4);
+            for corner in &corners {
+                assert!(corner.iter().all(|c| c.abs() == 1.));
+                let [x, y, z] = *corner;
+                assert_eq!(x * side.x() + y * side.y() + z * side.z(), 1.);
+                assert_eq!(corners.iter().filter(|other| *other == corner).count(), 1);
+            }
+        }
+        // the corners of a triangle belong to the same side
+        for triangle in mesh.indices() {
+            let [a, b, c] = triangle.map(|corner| mesh.normals()[corner]);
+            assert!(a == b && b == c);
+        }
     }
+
     #[test]
     fn cube_faces_outward() {
         let mesh = RenderMesh::try_from(Cube::from_size(2.m())).unwrap();
@@ -528,5 +469,77 @@ mod tests {
         let fine = RenderMesh::try_from((sphere.clone(), 0.1.mm())).unwrap();
         let coarse = RenderMesh::try_from((sphere, 0.1.m())).unwrap();
         assert!(fine.indices().len() > coarse.indices().len());
+    }
+
+    /// Return the largest distance between the corners of a triangle in each coordinate of
+    /// their locations on the face.
+    fn largest_triangle(mesh: &RenderMesh) -> [f64; 2] {
+        let mut largest = [0_f64; 2];
+        for triangle in mesh.indices() {
+            let corners = triangle.map(|corner| mesh.uvs()[corner]);
+            // all angles meet at the poles of a sphere
+            if corners.iter().any(|corner| (corner[1] - 0.5).abs() > 0.4) {
+                continue;
+            }
+            for coordinate in 0..2 {
+                let values = corners.map(|corner| corner[coordinate]);
+                let size =
+                    values.into_iter().fold(0., f64::max) - values.into_iter().fold(1., f64::min);
+                largest[coordinate] = largest[coordinate].max(size);
+            }
+        }
+        largest
+    }
+
+    #[test]
+    fn locations_on_the_wall_of_a_cylinder_do_not_jump() {
+        let wall = Cylinder::from_radius(1.m(), 2.m())
+            .faces()
+            .map(|face| RenderMesh::try_from((face, 1.mm())).unwrap())
+            .find(|mesh| mesh.normals().iter().all(|normal| normal.z().abs() < 0.5))
+            .unwrap();
+        assert_mesh_is_consistent(&wall);
+        assert_relative_eq!(wall.area(), 4. * f64::consts::PI, max_relative = 1e-2);
+        // the angle around the axis covers the full range and no triangle spans much of it
+        let around: Vec<f64> = wall.uvs().iter().map(|uv| uv[0]).collect();
+        assert_eq!(around.iter().copied().fold(1., f64::min), 0.);
+        assert_eq!(around.iter().copied().fold(0., f64::max), 1.);
+        assert!(largest_triangle(&wall)[0] < 0.1);
+    }
+
+    #[test]
+    fn locations_on_a_sphere_do_not_jump() {
+        let mesh = RenderMesh::try_from((Sphere::from_radius(1.m()), 1.mm())).unwrap();
+        let [around, upward] = largest_triangle(&mesh);
+        assert!(around < 0.1);
+        assert!(upward < 0.1);
+        for coordinate in 0..2 {
+            let values = mesh.uvs().iter().map(|uv| uv[coordinate]);
+            assert_eq!(values.clone().fold(1., f64::min), 0.);
+            assert_eq!(values.fold(0., f64::max), 1.);
+        }
+    }
+
+    #[test]
+    fn locations_on_the_wall_of_a_hole_cover_the_whole_range() {
+        let part = Cube::from_size(2.m())
+            .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
+            .unwrap();
+        let wall = part
+            .faces()
+            .map(|face| RenderMesh::try_from((face, 1.mm())).unwrap())
+            .find(|mesh| {
+                mesh.points()
+                    .iter()
+                    .all(|point| (point.x().value.hypot(point.y().value) - 0.5).abs() < 1e-9)
+            })
+            .unwrap();
+        assert_mesh_is_consistent(&wall);
+        assert_relative_eq!(wall.area(), 2. * f64::consts::PI, max_relative = 1e-2);
+        assert!(largest_triangle(&wall)[0] < 0.1);
+        // the normals point away from the material, which is towards the axis of the hole
+        for (point, normal) in wall.points().iter().zip(wall.normals()) {
+            assert!(point.x().value * normal.x() + point.y().value * normal.y() < 0.);
+        }
     }
 }

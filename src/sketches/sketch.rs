@@ -5,8 +5,8 @@ use uom::si::f64::Area;
 use uom::si::length::meter;
 
 use crate::{
-    Angle, Axis, Edge, Error, Face, IntoAngle, IntoLength, Length, Part, Plane, Point, backend,
-    core::round,
+    Angle, Axis, Edge, Error, Face, IntoAngle, IntoLength, Length, Part, Plane, Point, core::round,
+    parts::Solid, sketches,
 };
 
 use super::region::{Loop, Region};
@@ -296,8 +296,11 @@ impl Sketch {
             return Err(Error::EmptySketch);
         }
 
-        let region = self.to_backend_region(plane)?;
-        Ok(Part::from_solid(region.extrude(plane.normal() * thickness)))
+        Ok(Part::from_solid(Solid::extrusion(
+            &self.areas()?,
+            plane,
+            thickness,
+        )))
     }
 
     /// Try to convert this `Sketch` into a `Face`.
@@ -305,7 +308,11 @@ impl Sketch {
     /// If the `Sketch` is empty, an `Err(Error::EmptySketch)` is returned. If it consists of
     /// multiple areas that do not touch, an `Err(Error::DisjointSketch)` is returned.
     pub fn to_face(self, plane: Plane) -> Result<Face, Error> {
-        Ok(Face(self.to_backend_region(plane)?.to_surface()?))
+        match &self.areas()?[..] {
+            [] => Err(Error::EmptySketch),
+            [area] => Face::flat(area, plane),
+            _ => Err(Error::DisjointSketch),
+        }
     }
 
     pub(crate) fn from_edges(edges: Vec<Edge>) -> Self {
@@ -321,18 +328,13 @@ impl Sketch {
         region.ok_or(Error::EmptySketch)
     }
 
-    /// Place the area occupied by this `Sketch` on a plane in 3D space.
-    fn to_backend_region(&self, plane: Plane) -> Result<backend::Region, Error> {
-        backend::Region::from_areas(&self.areas()?, plane).ok_or(Error::EmptySketch)
-    }
-
     /// Return the separate areas of this `Sketch` with their boundaries and holes.
-    pub(crate) fn areas(&self) -> Result<Vec<backend::Area>, Error> {
+    pub(crate) fn areas(&self) -> Result<Vec<sketches::Area>, Error> {
         Ok(self
             .to_region()?
             .areas()
             .iter()
-            .map(|(boundary, holes)| backend::Area {
+            .map(|(boundary, holes)| sketches::Area {
                 boundary: loop_to_edges(boundary),
                 holes: holes.iter().map(loop_to_edges).collect(),
             })

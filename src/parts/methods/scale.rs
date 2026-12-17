@@ -14,10 +14,7 @@ impl Part {
     /// ```
     pub fn scale(&self, factor: f64) -> Self {
         match &self.inner {
-            Some(inner) => {
-                let center = self.center().expect("part is not empty");
-                Self::from_solid(Some(inner.scale(center, factor)))
-            }
+            Some(inner) => Self::from_solid(Some(inner.scaled(inner.center(), factor))),
             None => Self { inner: None },
         }
     }

@@ -17,7 +17,7 @@ impl Part {
     /// ```
     pub fn add(&self, other: &Self) -> Result<Self, Error> {
         Ok(match (&self.inner, &other.inner) {
-            (Some(self_inner), Some(other_inner)) => Self::from_solid(self_inner.add(other_inner)),
+            (Some(self_inner), Some(other_inner)) => Self::from_solid(self_inner.add(other_inner)?),
             (Some(_), None) => self.clone(),
             (None, Some(_)) => other.clone(),
             (None, None) => self.clone(),

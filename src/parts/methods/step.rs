@@ -1,19 +1,15 @@
-use std::path::Path;
+use std::{fs, path::Path};
 
-use crate::{Error, Part, Point};
+use crate::{Error, Part};
 
 impl Part {
     /// Write the `Part` to a file in the STEP format.
+    ///
+    /// The file is written in millimeters. Round surfaces are divided into several faces.
     pub fn write_step(&self, path: impl AsRef<Path>) -> Result<(), Error> {
         match &self.inner {
-            Some(inner) => {
-                let in_millimeters = inner.scale(Point::<3>::origin(), 1000.);
-                if in_millimeters.write_step(path.as_ref()) {
-                    Ok(())
-                } else {
-                    Err(Error::StepWrite(path.as_ref().to_path_buf()))
-                }
-            }
+            Some(inner) => fs::write(path.as_ref(), inner.step())
+                .map_err(|_| Error::StepWrite(path.as_ref().to_path_buf())),
             None => Err(Error::EmptyPart),
         }
     }
@@ -41,10 +37,7 @@ mod tests {
         assert!(content.starts_with("ISO-10303-21;"));
         assert!(content.trim_end().ends_with("END-ISO-10303-21;"));
         assert!(content.contains("MANIFOLD_SOLID_BREP"));
-        // ADVANCED_FACE is a specialization of FACE_SURFACE and kernels may write either
-        let face_count =
-            content.matches("ADVANCED_FACE").count() + content.matches("FACE_SURFACE").count();
-        assert_eq!(face_count, 6);
+        assert_eq!(content.matches("ADVANCED_FACE").count(), 6);
         assert_eq!(content.matches("VERTEX_POINT").count(), 8);
     }
 
@@ -88,7 +81,8 @@ mod tests {
             .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
             .unwrap();
         let content = step_content(&part);
-        assert_eq!(content.matches("ADVANCED_FACE").count(), 7);
+        // the wall of the hole is divided into two halves
+        assert_eq!(content.matches("ADVANCED_FACE").count(), 8);
         assert!(content.contains("CYLINDRICAL_SURFACE"));
     }
 

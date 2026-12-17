@@ -16,6 +16,9 @@ mod stl;
 mod tessellate;
 mod transform;
 
+pub(crate) use boolean::Failure;
+pub(crate) use chart::Chart;
+
 use core::f64::consts::TAU;
 
 use uom::si::{angle::radian, f64::Area};
@@ -376,10 +379,12 @@ impl Solid {
         Ok(solid)
     }
 
+    #[cfg(test)]
     pub(crate) fn vertices(&self) -> &[Point<3>] {
         &self.vertices
     }
 
+    #[cfg(test)]
     pub(crate) fn edges(&self) -> &[SolidEdge] {
         &self.edges
     }

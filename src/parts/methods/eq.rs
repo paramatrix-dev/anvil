@@ -3,7 +3,12 @@ use crate::Part;
 impl PartialEq for Part {
     fn eq(&self, other: &Self) -> bool {
         match (&self.inner, &other.inner) {
-            (Some(_), Some(_)) => {
+            (Some(own), Some(others)) => {
+                // most parts that differ are told apart without combining them
+                let (volume, other_volume) = (own.volume(), others.volume());
+                if (volume - other_volume).abs() > volume.abs().max(other_volume.abs()) * 1e-7 {
+                    return false;
+                }
                 let Ok(intersection) = self.intersect(other) else {
                     return false;
                 };

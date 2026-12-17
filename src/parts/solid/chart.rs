@@ -1179,7 +1179,7 @@ mod tests {
 
     use super::super::measure::tests::{dome, slanted_rod};
     use super::*;
-    use crate::{Angle, IntoLength, backend, dir, point};
+    use crate::{Angle, IntoLength, dir, point, sketches};
 
     fn disc(radius: f64) -> Vec<Edge> {
         vec![
@@ -1209,7 +1209,7 @@ mod tests {
     }
 
     fn rod() -> Solid {
-        let area = backend::Area {
+        let area = sketches::Area {
             boundary: disc(1.),
             holes: vec![],
         };
@@ -1226,7 +1226,7 @@ mod tests {
                 Edge::Line(start, end) => Edge::Line(end, start),
             })
             .collect();
-        let area = backend::Area {
+        let area = sketches::Area {
             boundary: square(2.),
             holes: vec![hole],
         };

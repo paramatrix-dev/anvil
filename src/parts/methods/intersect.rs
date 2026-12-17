@@ -17,7 +17,7 @@ impl Part {
     pub fn intersect(&self, other: &Self) -> Result<Self, Error> {
         Ok(match (&self.inner, &other.inner) {
             (Some(self_inner), Some(other_inner)) => {
-                Self::from_solid(self_inner.intersect(other_inner))
+                Self::from_solid(self_inner.intersect(other_inner)?)
             }
             _ => Part { inner: None },
         })
@@ -31,7 +31,7 @@ mod tests {
     use approx::assert_relative_eq;
     use uom::si::volume::cubic_meter;
 
-    use crate::{Axis, Cube, Cuboid, Cylinder, IntoAngle, IntoLength, Part, Sphere, point};
+    use crate::{Axis, Cube, Cuboid, Cylinder, Error, IntoAngle, IntoLength, Part, Sphere, point};
 
     fn volume(part: &Part) -> f64 {
         part.volume().get::<cubic_meter>()
@@ -148,5 +148,15 @@ mod tests {
                 .unwrap(),
             Part::empty()
         );
+    }
+
+    #[test]
+    fn round_surfaces_that_touch_in_a_point_are_not_supported() {
+        let wide = Cylinder::from_radius(1.m(), 4.m());
+        // the thin cylinder touches the wall of the wide one from inside
+        let thin = Cylinder::from_radius(0.5.m(), 4.m())
+            .rotate_around(Axis::<3>::x(), 90.deg())
+            .move_to(point!(0.5.m(), 0.m(), 0.m()));
+        assert_eq!(wide.intersect(&thin), Err(Error::UnsupportedCombination));
     }
 }

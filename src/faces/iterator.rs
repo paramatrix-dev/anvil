@@ -35,7 +35,7 @@ impl FaceIterator {
 impl From<&Part> for FaceIterator {
     fn from(value: &Part) -> Self {
         let faces: Vec<Face> = match &value.inner {
-            Some(inner) => inner.faces().into_iter().map(Face).collect(),
+            Some(inner) => Face::all_of(inner),
             None => vec![],
         };
         Self(faces.into_iter())

@@ -16,7 +16,7 @@ impl Part {
     /// ```
     pub fn rotate_around(&self, axis: Axis<3>, angle: Angle) -> Self {
         match &self.inner {
-            Some(inner) => Self::from_solid(Some(inner.rotate_around(axis, angle))),
+            Some(inner) => Self::from_solid(Some(inner.rotated_around(axis, angle))),
             None => Self { inner: None },
         }
     }

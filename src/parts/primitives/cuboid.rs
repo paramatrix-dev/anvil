@@ -1,4 +1,4 @@
-use crate::{Length, Part, Point, backend::Solid, core::is_zero, point};
+use crate::{Length, Part, Point, core::is_zero, parts::Solid, point};
 
 /// Builder for a cuboidal `Part`.
 ///

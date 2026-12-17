@@ -1,6 +1,6 @@
 use uom::si::length::meter;
 
-use crate::{Dir, Edge, Length, Plane, Point, backend::Area, dir, faces::Surface, point};
+use crate::{Dir, Edge, Length, Plane, Point, dir, faces::Surface, point, sketches::Area};
 
 use super::{Curve, EdgeId, EdgeUse, Solid, SolidEdge, SolidFace, VertexId};
 

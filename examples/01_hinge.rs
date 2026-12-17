@@ -38,6 +38,6 @@ pub fn construct() -> Result<Part, Error> {
 
 fn main() {
     let part = construct().expect("could not construct part");
-    part.write_stl_with_tolerance("examples/01_hinge.stl", 0.01)
+    part.write_stl_with_tolerance("examples/01_hinge.stl", 0.01.m())
         .expect("could not write part to .STL");
 }

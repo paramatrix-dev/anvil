@@ -1,4 +1,4 @@
-use crate::{Length, Part, backend::Solid, core::is_zero};
+use crate::{Length, Part, core::is_zero, parts::Solid};
 
 /// Builder for a cylindrical `Part`.
 ///

@@ -423,7 +423,7 @@ mod tests {
     use core::f64::consts::PI;
 
     use super::*;
-    use crate::{Edge, IntoLength, Point, backend::Area, dir, faces::Surface, point};
+    use crate::{Edge, IntoLength, Point, dir, faces::Surface, point, sketches::Area};
 
     fn cube() -> Solid {
         Solid::cuboid(point!(0, 0, 0), 2.m(), 2.m(), 2.m()).unwrap()

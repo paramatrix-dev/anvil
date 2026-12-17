@@ -13,10 +13,7 @@ impl Part {
     /// ```
     pub fn move_to(&self, loc: Point<3>) -> Self {
         match &self.inner {
-            Some(inner) => {
-                let center = self.center().expect("part is not empty");
-                Self::from_solid(Some(inner.move_by(loc - center)))
-            }
+            Some(inner) => Self::from_solid(Some(inner.translated(loc - inner.center()))),
             None => Self { inner: None },
         }
     }

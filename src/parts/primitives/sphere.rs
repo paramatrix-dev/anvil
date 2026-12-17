@@ -1,4 +1,4 @@
-use crate::{Length, Part, backend::Solid, core::is_zero};
+use crate::{Length, Part, core::is_zero, parts::Solid};
 
 /// Builder for a spherical `Part`.
 ///
@@ -20,7 +20,8 @@ impl Sphere {
     /// assert_eq!(part.center(), Ok(Point::<3>::origin()));
     /// assert_relative_eq!(
     ///     part.volume().value,
-    ///     Volume::new::<cubic_meter>(4.188790204786391).value
+    ///     Volume::new::<cubic_meter>(4.188790204786391).value,
+    ///     max_relative = 1e-12
     /// );
     /// ```
     pub fn from_radius(radius: Length) -> Part {
@@ -43,7 +44,8 @@ impl Sphere {
     /// assert_eq!(part.center(), Ok(Point::<3>::origin()));
     /// assert_relative_eq!(
     ///     part.volume().value,
-    ///     Volume::new::<cubic_meter>(0.5235987755982989).value
+    ///     Volume::new::<cubic_meter>(0.5235987755982989).value,
+    ///     max_relative = 1e-12
     /// );
     /// ```
     pub fn from_diameter(diameter: Length) -> Part {

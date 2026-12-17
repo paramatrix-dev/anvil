@@ -1,55 +1,35 @@
-use std::{
-    fs,
-    io::{self, BufRead},
-    path::Path,
-};
+use std::{fs, path::Path};
 
-use tempfile::NamedTempFile;
-
-use crate::{Error, Part};
+use crate::{Error, IntoLength, Length, Part};
 
 impl Part {
     /// Write the `Part` to a file in the STL format.
+    ///
+    /// The file is written in meters.
     pub fn write_stl(&self, path: impl AsRef<Path>) -> Result<(), Error> {
-        self.write_stl_with_tolerance(path, 0.0001)
+        self.write_stl_with_tolerance(path, 0.1.mm())
     }
 
     /// Write the `Part` to a file in the STL format with a specified tolerance.
     ///
-    /// Smaller tolerances lead to higher precision in rounded shapes, but also larger file size.
+    /// The triangles in the file deviate from the `Part` by at most the tolerance. Smaller
+    /// tolerances lead to higher precision in rounded shapes, but also larger file size.
     pub fn write_stl_with_tolerance(
         &self,
         path: impl AsRef<Path>,
-        tolerance: f64,
+        tolerance: Length,
     ) -> Result<(), Error> {
         match &self.inner {
-            Some(inner) => {
-                if inner.write_stl(path.as_ref(), tolerance) {
-                    Ok(())
-                } else {
-                    Err(Error::StlWrite(path.as_ref().to_path_buf()))
-                }
-            }
+            Some(inner) => fs::write(path.as_ref(), inner.stl(tolerance))
+                .map_err(|_| Error::StlWrite(path.as_ref().to_path_buf())),
             None => Err(Error::EmptyPart),
         }
     }
+
     /// Return the STL lines that describe this `Part`.
     pub fn stl(&self) -> Result<Vec<String>, Error> {
         match &self.inner {
-            Some(_) => {
-                let temp_file = NamedTempFile::new().expect("could not create tempfile");
-                let path = temp_file.path();
-
-                self.write_stl(path)?;
-
-                let file = fs::File::open(path).map_err(|_| Error::StlWrite(path.into()))?;
-                let lines = io::BufReader::new(file)
-                    .lines()
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| Error::StlWrite(path.into()))?;
-
-                Ok(lines)
-            }
+            Some(inner) => Ok(inner.stl(0.1.mm()).lines().map(String::from).collect()),
             None => Err(Error::EmptyPart),
         }
     }
@@ -155,7 +135,7 @@ mod tests {
         let triangle_count = |tolerance: f64| {
             let path = dir.path().join(format!("{tolerance}.stl"));
             Sphere::from_radius(1.m())
-                .write_stl_with_tolerance(&path, tolerance)
+                .write_stl_with_tolerance(&path, tolerance.m())
                 .unwrap();
             std::fs::read_to_string(path)
                 .unwrap()
@@ -192,7 +172,9 @@ mod tests {
         let sphere = Sphere::from_radius(1.m());
         let triangle_count = |tolerance: f64| {
             let path = dir.path().join(format!("{tolerance}.stl"));
-            sphere.write_stl_with_tolerance(&path, tolerance).unwrap();
+            sphere
+                .write_stl_with_tolerance(&path, tolerance.m())
+                .unwrap();
             std::fs::read_to_string(path)
                 .unwrap()
                 .matches("facet normal")

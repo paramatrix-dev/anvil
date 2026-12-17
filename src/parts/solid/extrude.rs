@@ -1,7 +1,7 @@
 use uom::si::length::meter;
 
 use crate::{
-    Angle, Length, Plane, backend::Area, core::tolerance::COINCIDENCE, faces::Surface,
+    Angle, Length, Plane, core::tolerance::COINCIDENCE, faces::Surface, sketches::Area,
     sketches::Segment,
 };
 

@@ -4,7 +4,7 @@ use uom::si::{angle::radian, area::square_meter, f64::Area};
 
 use crate::{Angle, Axis, Dir, Length, Point, core::triangulate::triangulate};
 
-use super::{Curve, EdgeUse, Solid, SolidFace, chart::Chart};
+use super::{Curve, EdgeUse, FaceId, Solid, SolidFace, chart::Chart};
 
 /// The triangles that approximate a face of a `Solid`.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,13 +33,22 @@ impl Solid {
     /// Faces that meet in an edge share the points along it, so the triangles of all faces
     /// together enclose a volume without gaps.
     pub(crate) fn tessellate(&self, tolerance: Length) -> Vec<FaceMesh> {
-        self.faces
-            .iter()
-            .map(|face| match self.chart_of(face) {
-                Some(chart) => self.mesh_on_chart(face, &chart, tolerance),
-                None => FaceMesh::empty(),
+        (0..self.faces.len())
+            .map(|face| {
+                self.face_mesh(FaceId(face), tolerance)
+                    .unwrap_or(FaceMesh::empty())
             })
             .collect()
+    }
+
+    /// Return triangles for a single face that deviate from it by at most `tolerance`.
+    ///
+    /// The points along the edges of the face are the same as in the triangles of the faces
+    /// next to it.
+    pub(crate) fn face_mesh(&self, face: FaceId, tolerance: Length) -> Option<FaceMesh> {
+        let face = self.faces.get(face.0)?;
+        let chart = self.chart_of(face)?;
+        Some(self.mesh_on_chart(face, &chart, tolerance))
     }
 
     /// Return points along an edge in the direction of its use, including both of its ends.
@@ -326,7 +335,7 @@ mod tests {
 
     use super::super::measure::tests::dome;
     use super::*;
-    use crate::{Axis, Edge, IntoAngle, IntoLength, Plane, backend::Area, dir, point};
+    use crate::{Axis, Edge, IntoAngle, IntoLength, Plane, dir, point, sketches::Area};
 
     type Corner = [u64; 3];
 
