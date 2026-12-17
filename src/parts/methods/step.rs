@@ -1,36 +1,17 @@
-use std::{path::Path, sync::Mutex};
-
-use opencascade_sys::ffi;
+use std::{fs, path::Path};
 
 use crate::{Error, Part};
 
-/// The STEP writer of OpenCascade shares global state, so only one thread may use it at a time.
-static STEP_WRITER_LOCK: Mutex<()> = Mutex::new(());
-
 impl Part {
     /// Write the `Part` to a file in the STEP format.
+    ///
+    /// The file is written in millimeters. Round surfaces are divided into several faces.
     pub fn write_step(&self, path: impl AsRef<Path>) -> Result<(), Error> {
-        match &self.scale(1000.).inner {
-            Some(inner) => {
-                let _guard = STEP_WRITER_LOCK
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let mut writer = ffi::STEPControl_Writer_ctor();
-                let status = ffi::transfer_shape(writer.pin_mut(), inner);
-                if status != ffi::IFSelect_ReturnStatus::IFSelect_RetDone {
-                    return Err(Error::StepWrite(path.as_ref().to_path_buf()));
-                }
-                let status = ffi::write_step(
-                    writer.pin_mut(),
-                    path.as_ref().to_string_lossy().to_string(),
-                );
-                if status != ffi::IFSelect_ReturnStatus::IFSelect_RetDone {
-                    return Err(Error::StepWrite(path.as_ref().to_path_buf()));
-                }
-            }
-            None => return Err(Error::EmptyPart),
+        match &self.inner {
+            Some(inner) => fs::write(path.as_ref(), inner.step())
+                .map_err(|_| Error::StepWrite(path.as_ref().to_path_buf())),
+            None => Err(Error::EmptyPart),
         }
-        Ok(())
     }
 }
 
@@ -41,7 +22,7 @@ mod tests {
     use approx::assert_relative_eq;
     use tempdir::TempDir;
 
-    use crate::{Cube, Cylinder, Error, IntoLength, Part};
+    use crate::{Cube, Cuboid, Cylinder, Error, IntoLength, Part, point};
 
     fn step_content(part: &Part) -> String {
         let dir = TempDir::new("anvil").unwrap();
@@ -60,28 +41,48 @@ mod tests {
         assert_eq!(content.matches("VERTEX_POINT").count(), 8);
     }
 
-    #[test]
-    fn coordinates_are_in_millimeters() {
-        let content = step_content(&Cube::from_size(2.m()));
-        let largest_coordinate = content
+    /// Return the smallest and largest coordinate of all 3D points in a STEP file.
+    fn coordinate_range(content: &str) -> (f64, f64) {
+        content
             .lines()
             .filter(|line| line.contains("CARTESIAN_POINT"))
-            .filter_map(|line| line.split("',(").nth(1))
+            .filter_map(|line| line.split_once("(").map(|(_, arguments)| arguments))
+            .filter_map(|arguments| arguments.split_once("(").map(|(_, rest)| rest))
             .filter_map(|rest| rest.split(')').next())
             .map(|coordinates| coordinates.split(',').collect::<Vec<_>>())
             .filter(|coordinates| coordinates.len() == 3) // skip 2D parameter-space points
             .flatten()
-            .map(|coordinate| coordinate.trim().parse::<f64>().unwrap().abs())
-            .fold(0., f64::max);
+            .map(|coordinate| coordinate.trim().parse::<f64>().unwrap())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), c| {
+                (min.min(c), max.max(c))
+            })
+    }
+
+    #[test]
+    fn coordinates_are_in_millimeters() {
+        let content = step_content(&Cube::from_size(2.m()));
+        let (min, max) = coordinate_range(&content);
         assert!(content.contains(".MILLI.,.METRE."));
-        assert_relative_eq!(largest_coordinate, 1000.);
+        assert_relative_eq!(min, -1000.);
+        assert_relative_eq!(max, 1000.);
+    }
+
+    #[test]
+    fn part_not_centered_at_origin_keeps_its_position() {
+        let cuboid = Cuboid::from_corners(point!(0, 0, 0), point!(2.m(), 2.m(), 2.m()));
+        let (min, max) = coordinate_range(&step_content(&cuboid));
+        assert_relative_eq!(min, 0.);
+        assert_relative_eq!(max, 2000.);
     }
 
     #[test]
     fn curved_part() {
-        let part = Cube::from_size(2.m()).subtract(&Cylinder::from_radius(0.5.m(), 4.m()));
+        let part = Cube::from_size(2.m())
+            .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
+            .unwrap();
         let content = step_content(&part);
-        assert_eq!(content.matches("ADVANCED_FACE").count(), 7);
+        // the wall of the hole is divided into two halves
+        assert_eq!(content.matches("ADVANCED_FACE").count(), 8);
         assert!(content.contains("CYLINDRICAL_SURFACE"));
     }
 

@@ -1,6 +1,4 @@
-use opencascade_sys::ffi;
-
-use crate::Part;
+use crate::{Error, Part};
 
 impl Part {
     /// Return a copy of this `Part` with the intersection of another removed.
@@ -11,19 +9,19 @@ impl Part {
     /// let cuboid1 = Cuboid::from_corners(point!(0, 0, 0), point!(1.m(), 1.m(), 2.m()));
     /// let cuboid2 = Cuboid::from_corners(point!(0.m(), 0.m(), 1.m()), point!(1.m(), 1.m(), 2.m()));
     /// assert_eq!(
-    ///     cuboid1.subtract(&cuboid2),
+    ///     cuboid1.subtract(&cuboid2)?,
     ///     Cuboid::from_corners(point!(0, 0, 0), point!(1.m(), 1.m(), 1.m()))
     /// );
+    /// # Ok::<(), anvil::Error>(())
     /// ```
-    pub fn subtract(&self, other: &Self) -> Self {
-        match (&self.inner, &other.inner) {
+    pub fn subtract(&self, other: &Self) -> Result<Self, Error> {
+        Ok(match (&self.inner, &other.inner) {
             (Some(self_inner), Some(other_inner)) => {
-                let mut fuse_operation = ffi::BRepAlgoAPI_Cut_ctor(self_inner, other_inner);
-                Self::from_occt(fuse_operation.pin_mut().Shape())
+                Self::from_solid(self_inner.subtract(other_inner)?)
             }
             (Some(_), None) => self.clone(),
             (None, _) => Part { inner: None },
-        }
+        })
     }
 }
 
@@ -44,19 +42,23 @@ mod tests {
     fn non_overlapping_part_changes_nothing() {
         let cube = Cube::from_size(1.m());
         let other = Cuboid::from_corners(point!(5.m(), 5.m(), 5.m()), point!(6.m(), 6.m(), 6.m()));
-        assert_eq!(cube.subtract(&other), cube);
+        assert_eq!(cube.subtract(&other).unwrap(), cube);
     }
 
     #[test]
     fn enclosing_part_leaves_nothing() {
-        let difference = Cube::from_size(1.m()).subtract(&Cube::from_size(2.m()));
+        let difference = Cube::from_size(1.m())
+            .subtract(&Cube::from_size(2.m()))
+            .unwrap();
         assert!(difference.is_empty());
         assert!(difference.faces().is_empty());
     }
 
     #[test]
     fn through_hole() {
-        let difference = Cube::from_size(2.m()).subtract(&Cylinder::from_radius(0.5.m(), 4.m()));
+        let difference = Cube::from_size(2.m())
+            .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
+            .unwrap();
         assert_relative_eq!(volume(&difference), 8. - PI / 2., max_relative = 1e-6);
         assert_eq!(difference.faces().len(), 7);
     }
@@ -67,14 +69,16 @@ mod tests {
             point!(-0.5.m(), -0.5.m(), 0.m()),
             point!(0.5.m(), 0.5.m(), 1.m()),
         );
-        let difference = Cube::from_size(2.m()).subtract(&pocket);
+        let difference = Cube::from_size(2.m()).subtract(&pocket).unwrap();
         assert_relative_eq!(volume(&difference), 7., max_relative = 1e-9);
         assert_eq!(difference.faces().len(), 11);
     }
 
     #[test]
     fn internal_void() {
-        let difference = Cube::from_size(2.m()).subtract(&Cube::from_size(1.m()));
+        let difference = Cube::from_size(2.m())
+            .subtract(&Cube::from_size(1.m()))
+            .unwrap();
         assert_relative_eq!(volume(&difference), 7., max_relative = 1e-9);
         assert_eq!(difference.faces().len(), 12);
         assert_eq!(difference.center(), Ok(point!(0, 0, 0)));
@@ -82,14 +86,16 @@ mod tests {
 
     #[test]
     fn tangent_cylinder_with_flush_ends() {
-        let difference = Cube::from_size(2.m()).subtract(&Cylinder::from_radius(1.m(), 2.m()));
+        let difference = Cube::from_size(2.m())
+            .subtract(&Cylinder::from_radius(1.m(), 2.m()))
+            .unwrap();
         assert_relative_eq!(volume(&difference), 8. - 2. * PI, max_relative = 1e-6);
     }
 
     #[test]
     fn split_into_two_bodies() {
         let slab = Cuboid::from_dim(1.m(), 4.m(), 4.m());
-        let difference = Cube::from_size(3.m()).subtract(&slab);
+        let difference = Cube::from_size(3.m()).subtract(&slab).unwrap();
         assert_relative_eq!(volume(&difference), 18., max_relative = 1e-9);
         assert_eq!(difference.faces().len(), 12);
     }
@@ -102,8 +108,8 @@ mod tests {
             point!(1.25.m(), 1.25.m(), 1.25.m()),
         );
         assert_relative_eq!(
-            volume(&sphere.subtract(&cube)),
-            volume(&sphere) - volume(&sphere.intersect(&cube)),
+            volume(&sphere.subtract(&cube).unwrap()),
+            volume(&sphere) - volume(&sphere.intersect(&cube).unwrap()),
             max_relative = 1e-6
         );
     }
@@ -111,13 +117,16 @@ mod tests {
     #[test]
     fn empty_operands() {
         let cube = Cube::from_size(1.m());
-        assert_eq!(cube.subtract(&Part::empty()), cube);
-        assert_eq!(Part::empty().subtract(&cube), Part::empty());
+        assert_eq!(cube.subtract(&Part::empty()).unwrap(), cube);
+        assert_eq!(Part::empty().subtract(&cube).unwrap(), Part::empty());
     }
     #[test]
     fn subtracting_everything_gives_empty_part() {
         let cube = Cube::from_size(1.m());
-        assert_eq!(cube.subtract(&cube), Part::empty());
-        assert_eq!(cube.subtract(&cube).center(), Err(Error::EmptyPart));
+        assert_eq!(cube.subtract(&cube).unwrap(), Part::empty());
+        assert_eq!(
+            cube.subtract(&cube).unwrap().center(),
+            Err(Error::EmptyPart)
+        );
     }
 }

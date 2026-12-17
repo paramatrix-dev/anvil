@@ -1,6 +1,3 @@
-use opencascade_sys::ffi;
-use uom::si::angle::radian;
-
 use crate::{Angle, Axis, Part};
 
 impl Part {
@@ -19,14 +16,7 @@ impl Part {
     /// ```
     pub fn rotate_around(&self, axis: Axis<3>, angle: Angle) -> Self {
         match &self.inner {
-            Some(inner) => {
-                let mut transform = ffi::new_transform();
-                transform
-                    .pin_mut()
-                    .SetRotation(&axis.to_occt_ax1(), angle.get::<radian>());
-                let mut operation = ffi::BRepBuilderAPI_Transform_ctor(inner, &transform, false);
-                Self::from_occt(operation.pin_mut().Shape())
-            }
+            Some(inner) => Self::from_solid(Some(inner.rotated_around(axis, angle))),
             None => Self { inner: None },
         }
     }

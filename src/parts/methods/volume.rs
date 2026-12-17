@@ -1,4 +1,3 @@
-use opencascade_sys::ffi;
 use uom::si::f64::Volume;
 use uom::si::volume::cubic_meter;
 
@@ -18,11 +17,7 @@ impl Part {
     /// ```
     pub fn volume(&self) -> Volume {
         match &self.inner {
-            Some(inner) => {
-                let mut gprops = ffi::GProp_GProps_ctor();
-                ffi::BRepGProp_VolumeProperties(inner, gprops.pin_mut());
-                Volume::new::<cubic_meter>(gprops.Mass())
-            }
+            Some(inner) => inner.volume(),
             None => Volume::new::<cubic_meter>(0.),
         }
     }

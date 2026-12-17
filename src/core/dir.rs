@@ -1,9 +1,7 @@
 use std::ops::{Add, Mul, Sub};
 
 use approx::{AbsDiffEq, RelativeEq};
-use cxx::UniquePtr;
 use iter_fixed::IntoIteratorFixed;
-use opencascade_sys::ffi;
 use uom::si::angle::radian;
 
 use crate::{Angle, Error, Length, Point};
@@ -61,6 +59,16 @@ impl<const DIM: usize> Dir<DIM> {
         }
     }
 
+    /// Return the `Dir` that points in the opposite direction.
+    pub(crate) fn reversed(&self) -> Self {
+        Self(self.0.map(|component| -component))
+    }
+
+    /// Return the components of this `Dir`, which form a vector with a length of one.
+    pub(crate) fn components(&self) -> [f64; DIM] {
+        self.0
+    }
+
     /// Return the dot-product of this `Dir` with another of the same dimension.
     pub fn dot(&self, other: Self) -> f64 {
         self.0.into_iter().zip(other.0).map(|(a, b)| a * b).sum()
@@ -104,6 +112,17 @@ impl Dir<2> {
     pub fn rotate(&self, angle: Angle) -> Self {
         Self::from(self.angle() + angle)
     }
+
+    /// Return this `Dir` rotated counter-clockwise by a quarter turn.
+    pub(crate) fn perpendicular(&self) -> Self {
+        Self([-self.0[1], self.0[0]])
+    }
+
+    /// Return the counter-clockwise angle from this `Dir` to another between -180° and 180°.
+    pub(crate) fn angle_to(&self, other: Self) -> Angle {
+        let sine = self.x() * other.y() - self.y() * other.x();
+        Angle::new::<radian>(sine.atan2(self.dot(other)))
+    }
 }
 
 impl From<Angle> for Dir<2> {
@@ -130,6 +149,13 @@ impl Dir<3> {
         self.0[2]
     }
 
+    /// Return the `Dir` that is perpendicular to this one and another following the
+    /// right-hand-rule or `None` if they are parallel.
+    pub(crate) fn perpendicular_to(&self, other: Self) -> Option<Self> {
+        let ([ax, ay, az], [bx, by, bz]) = (self.0, other.0);
+        Self::try_from([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]).ok()
+    }
+
     /// Return the cross-product of this `Dir<3>` with another.
     pub fn cross(&self, other: Self) -> Self {
         Self([
@@ -137,10 +163,6 @@ impl Dir<3> {
             self.z() * other.x() - self.x() * other.z(),
             self.x() * other.y() - self.y() * other.x(),
         ])
-    }
-
-    pub(crate) fn to_occt_dir(self) -> UniquePtr<ffi::gp_Dir> {
-        ffi::gp_Dir_ctor(self.x(), self.y(), self.z())
     }
 }
 

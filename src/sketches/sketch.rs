@@ -1,15 +1,15 @@
 use std::vec;
 
-use cxx::UniquePtr;
-use opencascade_sys::ffi;
-use uom::si::angle::radian;
 use uom::si::area::square_meter;
 use uom::si::f64::Area;
 use uom::si::length::meter;
 
 use crate::{
     Angle, Axis, Edge, Error, Face, IntoAngle, IntoLength, Length, Part, Plane, Point, core::round,
+    parts::Solid, sketches,
 };
+
+use super::region::{Loop, Region};
 
 /// A closed shape in 2D space.
 #[derive(Debug, Clone)]
@@ -31,7 +31,7 @@ impl Sketch {
 
     /// Return true if this `Sketch` is empty.
     pub fn is_empty(&self) -> bool {
-        self.to_occt(Plane::xy()).is_err()
+        self.to_region().is_err()
     }
 
     /// Return the area occupied by this `Sketch` in square meters.
@@ -46,8 +46,8 @@ impl Sketch {
     /// assert_relative_eq!(sketch.area().value, Area::new::<square_meter>(6.).value)
     /// ```
     pub fn area(&self) -> Area {
-        match self.to_occt(Plane::xy()) {
-            Ok(occt) => occt_area(&occt),
+        match self.to_region() {
+            Ok(region) => region.area(),
             Err(_) => Area::new::<square_meter>(0.),
         }
     }
@@ -65,11 +65,10 @@ impl Sketch {
     /// assert_eq!(Sketch::empty().center(), Err(Error::EmptySketch));
     /// ```
     pub fn center(&self) -> Result<Point<2>, Error> {
-        let occt = self.to_occt(Plane::xy())?;
-        let point_3d = occt_center(&occt);
+        let center = self.to_region()?.center();
         Ok(Point::<2>::new([
-            round(point_3d.x().get::<meter>(), 9).m(),
-            round(point_3d.y().get::<meter>(), 9).m(),
+            round(center.x().get::<meter>(), 9).m(),
+            round(center.y().get::<meter>(), 9).m(),
         ]))
     }
 
@@ -297,15 +296,11 @@ impl Sketch {
             return Err(Error::EmptySketch);
         }
 
-        let shape = self.to_occt(plane)?;
-        let mut make_solid = ffi::BRepPrimAPI_MakePrism_ctor(
-            &shape,
-            &(plane.normal() * thickness).to_occt_vec(),
-            false,
-            true,
-        );
-
-        Ok(Part::from_occt(make_solid.pin_mut().Shape()))
+        Ok(Part::from_solid(Solid::extrusion(
+            &self.areas()?,
+            plane,
+            thickness,
+        )))
     }
 
     /// Try to convert this `Sketch` into a `Face`.
@@ -313,37 +308,37 @@ impl Sketch {
     /// If the `Sketch` is empty, an `Err(Error::EmptySketch)` is returned. If it consists of
     /// multiple areas that do not touch, an `Err(Error::DisjointSketch)` is returned.
     pub fn to_face(self, plane: Plane) -> Result<Face, Error> {
-        let shape = self.to_occt(plane)?;
-        let mut unifier = ffi::ShapeUpgrade_UnifySameDomain_ctor(&shape, true, true, false);
-        unifier.pin_mut().Build();
-
-        let mut explorer =
-            ffi::TopExp_Explorer_ctor(unifier.Shape(), ffi::TopAbs_ShapeEnum::TopAbs_FACE);
-        if !explorer.More() {
-            return Err(Error::EmptySketch);
+        match &self.areas()?[..] {
+            [] => Err(Error::EmptySketch),
+            [area] => Face::flat(area, plane),
+            _ => Err(Error::DisjointSketch),
         }
-        let face = Face::from_occt(ffi::TopoDS_cast_to_face(explorer.Current()));
-        explorer.pin_mut().Next();
-        if explorer.More() {
-            return Err(Error::DisjointSketch);
-        }
-        Ok(face)
     }
 
     pub(crate) fn from_edges(edges: Vec<Edge>) -> Self {
         Self(vec![SketchAction::AddEdges(edges)])
     }
 
-    pub(crate) fn to_occt(&self, plane: Plane) -> Result<UniquePtr<ffi::TopoDS_Shape>, Error> {
-        let mut occt = None;
+    /// Evaluate all actions of this `Sketch` into the area it occupies.
+    fn to_region(&self) -> Result<Region, Error> {
+        let mut region = None;
         for action in &self.0 {
-            occt = action.apply(occt, plane);
+            region = action.apply(region);
         }
+        region.ok_or(Error::EmptySketch)
+    }
 
-        match occt {
-            Some(face) => Ok(face),
-            None => Err(Error::EmptySketch),
-        }
+    /// Return the separate areas of this `Sketch` with their boundaries and holes.
+    pub(crate) fn areas(&self) -> Result<Vec<sketches::Area>, Error> {
+        Ok(self
+            .to_region()?
+            .areas()
+            .iter()
+            .map(|(boundary, holes)| sketches::Area {
+                boundary: loop_to_edges(boundary),
+                holes: holes.iter().map(loop_to_edges).collect(),
+            })
+            .collect())
     }
 }
 
@@ -353,60 +348,15 @@ impl PartialEq for Sketch {
             return false;
         }
 
-        match self.intersect(other).to_occt(Plane::xy()) {
+        match self.intersect(other).to_region() {
             Ok(intersection) => {
-                let intersection_area = occt_area(&intersection);
+                let intersection_area = intersection.area();
                 (intersection_area - self.area()).abs() < intersection_area * 1e-7
                     && (intersection_area - other.area()).abs() < intersection_area * 1e-7
             }
             Err(_) => self.is_empty() && other.is_empty(),
         }
     }
-}
-
-fn edges_to_occt(edges: &[Edge], plane: Plane) -> Result<UniquePtr<ffi::TopoDS_Shape>, Error> {
-    let occt_edges: Vec<UniquePtr<ffi::TopoDS_Edge>> = edges
-        .iter()
-        .filter_map(|edge| edge.to_occt(plane))
-        .collect();
-
-    if occt_edges.is_empty() {
-        return Err(Error::EmptySketch);
-    }
-
-    let mut make_wire = ffi::BRepBuilderAPI_MakeWire_ctor();
-    for edge in occt_edges {
-        make_wire.pin_mut().add_edge(&edge)
-    }
-    let wire = ffi::TopoDS_Wire_to_owned(make_wire.pin_mut().Wire());
-
-    let make_face = ffi::BRepBuilderAPI_MakeFace_wire(&wire, false);
-    let face = make_face.Face();
-    Ok(ffi::TopoDS_Shape_to_owned(ffi::cast_face_to_shape(face)))
-}
-
-/// Return the shape only if it contains at least one face.
-fn non_empty(occt: UniquePtr<ffi::TopoDS_Shape>) -> Option<UniquePtr<ffi::TopoDS_Shape>> {
-    let has_face = ffi::TopExp_Explorer_ctor(&occt, ffi::TopAbs_ShapeEnum::TopAbs_FACE).More();
-    if has_face { Some(occt) } else { None }
-}
-
-fn occt_area(occt: &ffi::TopoDS_Shape) -> Area {
-    let mut gprops = ffi::GProp_GProps_ctor();
-    ffi::BRepGProp_SurfaceProperties(occt, gprops.pin_mut());
-    Area::new::<square_meter>(gprops.Mass())
-}
-
-fn occt_center(occt: &ffi::TopoDS_Shape) -> Point<3> {
-    let mut gprops = ffi::GProp_GProps_ctor();
-    ffi::BRepGProp_SurfaceProperties(occt, gprops.pin_mut());
-
-    let centre_of_mass = ffi::GProp_GProps_CentreOfMass(&gprops);
-    Point::<3>::new([
-        centre_of_mass.X().m(),
-        centre_of_mass.Y().m(),
-        centre_of_mass.Z().m(),
-    ])
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -420,82 +370,39 @@ enum SketchAction {
     Subtract(Sketch),
 }
 impl SketchAction {
-    pub fn apply(
-        &self,
-        sketch: Option<UniquePtr<ffi::TopoDS_Shape>>,
-        plane: Plane,
-    ) -> Option<UniquePtr<ffi::TopoDS_Shape>> {
+    fn apply(&self, sketch: Option<Region>) -> Option<Region> {
         match self {
-            SketchAction::Add(other) => match (sketch, other.to_occt(plane).ok()) {
+            SketchAction::Add(other) => match (sketch, other.to_region().ok()) {
                 (None, None) => None,
                 (None, Some(other)) => Some(other),
                 (Some(sketch), None) => Some(sketch),
-                (Some(self_shape), Some(other_shape)) => {
-                    let mut operation = ffi::BRepAlgoAPI_Fuse_ctor(&self_shape, &other_shape);
-                    Some(ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape()))
-                }
+                (Some(sketch), Some(other)) => sketch.add(&other),
             },
-            SketchAction::AddEdges(edges) => edges_to_occt(edges, plane).ok(),
-            SketchAction::Intersect(other) => match (sketch, other.to_occt(plane).ok()) {
-                (Some(self_shape), Some(other_shape)) => {
-                    let mut operation = ffi::BRepAlgoAPI_Common_ctor(&self_shape, &other_shape);
-                    non_empty(ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape()))
-                }
+            SketchAction::AddEdges(edges) => Region::from_edges(edges),
+            SketchAction::Intersect(other) => match (sketch, other.to_region().ok()) {
+                (Some(sketch), Some(other)) => sketch.intersect(&other),
                 _ => None,
             },
-            SketchAction::MoveTo(loc) => match sketch {
-                Some(shape) => {
-                    let move_vec = (loc.to_3d(plane) - occt_center(&shape)).to_occt_vec();
-                    let mut transform = ffi::new_transform();
-                    transform.pin_mut().set_translation_vec(&move_vec);
-                    let mut operation =
-                        ffi::BRepBuilderAPI_Transform_ctor(&shape, &transform, false);
-                    Some(ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape()))
-                }
-                None => None,
-            },
-            SketchAction::RotateAround(point, angle) => match sketch {
-                Some(shape) => {
-                    let mut transform = ffi::new_transform();
-                    transform.pin_mut().SetRotation(
-                        &Axis::<3> {
-                            origin: point.to_3d(plane),
-                            direction: plane.normal(),
-                        }
-                        .to_occt_ax1(),
-                        angle.get::<radian>(),
-                    );
-                    let mut operation =
-                        ffi::BRepBuilderAPI_Transform_ctor(&shape, &transform, false);
-                    let new_shape = ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape());
-                    Some(new_shape)
-                }
-                None => None,
-            },
-            SketchAction::Scale(factor) => match sketch {
-                Some(shape) => {
-                    let mut transform = ffi::new_transform();
-                    transform
-                        .pin_mut()
-                        .SetScale(&occt_center(&shape).to_occt_point(), *factor);
-                    let mut operation =
-                        ffi::BRepBuilderAPI_Transform_ctor(&shape, &transform, false);
-                    let new_shape = ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape());
-                    Some(new_shape)
-                }
-                None => None,
-            },
-            SketchAction::Subtract(other) => match (sketch, other.to_occt(plane).ok()) {
-                (None, None) => None,
-                (None, Some(_)) => None,
+            SketchAction::MoveTo(loc) => {
+                sketch.map(|sketch| sketch.translated(*loc - sketch.center()))
+            }
+            SketchAction::RotateAround(point, angle) => {
+                sketch.map(|sketch| sketch.rotated(*point, *angle))
+            }
+            SketchAction::Scale(factor) => {
+                sketch.and_then(|sketch| sketch.scaled(sketch.center(), *factor))
+            }
+            SketchAction::Subtract(other) => match (sketch, other.to_region().ok()) {
+                (None, _) => None,
                 (Some(sketch), None) => Some(sketch),
-                (Some(self_shape), Some(other_shape)) => {
-                    let mut operation = ffi::BRepAlgoAPI_Cut_ctor(&self_shape, &other_shape);
-                    non_empty(ffi::TopoDS_Shape_to_owned(operation.pin_mut().Shape()))
-                }
+                (Some(sketch), Some(other)) => sketch.subtract(&other),
             },
         }
     }
+}
+
+fn loop_to_edges(boundary: &Loop) -> Vec<Edge> {
+    boundary.segments().iter().map(|s| s.to_edge()).collect()
 }
 
 #[cfg(test)]
@@ -589,7 +496,7 @@ mod tests {
     fn intersect_non_overlapping() {
         let sketch1 = Rectangle::from_corners(point!(1.m(), 1.m()), point!(2.m(), 2.m()));
         let sketch2 = Rectangle::from_corners(point!(-1.m(), -1.m()), point!(-2.m(), -2.m()));
-        assert!(sketch1.intersect(&sketch2).to_occt(Plane::xy()).is_err())
+        assert!(sketch1.intersect(&sketch2).to_region().is_err())
     }
 
     #[test]
@@ -708,10 +615,8 @@ mod tests {
         assert_relative_eq!(area(&sketch), 4. - PI / 4., max_relative = 1e-9);
         assert_eq!(
             sketch.extrude(Plane::xy(), 1.m()),
-            Ok(
-                Cuboid::from_corners(point!(-1.m(), -1.m(), 0.m()), point!(1.m(), 1.m(), 1.m()))
-                    .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
-            )
+            Cuboid::from_corners(point!(-1.m(), -1.m(), 0.m()), point!(1.m(), 1.m(), 1.m()))
+                .subtract(&Cylinder::from_radius(0.5.m(), 4.m()))
         )
     }
 

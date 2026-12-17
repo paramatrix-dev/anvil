@@ -22,7 +22,8 @@ impl Part {
     ///
     /// let cube = Cube::from_size(1.m());
     /// assert!(!cube.is_empty());
-    /// assert!(cube.subtract(&cube).is_empty());
+    /// assert!(cube.subtract(&cube)?.is_empty());
+    /// # Ok::<(), anvil::Error>(())
     /// ```
     pub fn is_empty(&self) -> bool {
         self.inner.is_none()
