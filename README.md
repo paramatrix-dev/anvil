@@ -60,4 +60,4 @@ Anvil was originally inspired by the [opencascade](https://crates.io/crates/open
 - hardly any function, struct, or enum are documented or tested
 - the APIs are inconsistent and feel unintuitive
 
-However, the OpenCascade bindings of the adjacent [opencascade-sys](https://crates.io/crates/opencascade-sys) crate were very useful and used as the backend of Anvil. In the future, we might try to eliminate OpenCascade entirely and implement a custom kernel in Rust.
+Anvil used the OpenCascade bindings of the adjacent [opencascade-sys](https://crates.io/crates/opencascade-sys) crate as its backend at first. It now comes with its own kernel written in Rust, so it builds without a C++ toolchain. The kernel covers flat, cylindrical and spherical surfaces.
