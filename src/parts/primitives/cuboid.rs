@@ -1,7 +1,4 @@
-use opencascade_sys::ffi;
-use uom::si::length::meter;
-
-use crate::{Length, Part, Point, core::is_zero, point};
+use crate::{Length, Part, Point, core::is_zero, parts::Solid, point};
 
 /// Builder for a cuboidal `Part`.
 ///
@@ -51,18 +48,19 @@ impl Cuboid {
             return Part::empty();
         }
 
-        let min_x = corner1.x().min(corner2.x()).get::<meter>();
-        let min_y = corner1.y().min(corner2.y()).get::<meter>();
-        let min_z = corner1.z().min(corner2.z()).get::<meter>();
-        let max_x = corner1.x().max(corner2.x()).get::<meter>();
-        let max_y = corner1.y().max(corner2.y()).get::<meter>();
-        let max_z = corner1.z().max(corner2.z()).get::<meter>();
+        let min_x = corner1.x().min(corner2.x());
+        let min_y = corner1.y().min(corner2.y());
+        let min_z = corner1.z().min(corner2.z());
+        let max_x = corner1.x().max(corner2.x());
+        let max_y = corner1.y().max(corner2.y());
+        let max_z = corner1.z().max(corner2.z());
 
-        let point = ffi::new_point(min_x, min_y, min_z);
-        let mut cuboid =
-            ffi::BRepPrimAPI_MakeBox_ctor(&point, max_x - min_x, max_y - min_y, max_z - min_z);
-
-        Part::from_occt(cuboid.pin_mut().Shape())
+        Part::from_solid(Solid::cuboid(
+            point!(min_x, min_y, min_z),
+            max_x - min_x,
+            max_y - min_y,
+            max_z - min_z,
+        ))
     }
 }
 

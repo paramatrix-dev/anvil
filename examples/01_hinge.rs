@@ -1,6 +1,6 @@
-use anvil::{Axis, Cylinder, IntoAngle, IntoLength, Part, Path, Plane, point};
+use anvil::{Axis, Cylinder, Error, IntoAngle, IntoLength, Part, Path, Plane, point};
 
-pub fn construct() -> Part {
+pub fn construct() -> Result<Part, Error> {
     let thickness = 1.m();
     let depth = 7.m();
     let mount_distance = 7.m();
@@ -20,8 +20,7 @@ pub fn construct() -> Part {
         .line_by(mount_distance - hinge_outer_radius, 0.m())
         .line_by(0.m(), -thickness)
         .close()
-        .extrude(Plane::yz(), depth)
-        .unwrap()
+        .extrude(Plane::yz(), depth)?
         .move_by(-depth / 2., -(mount_distance + thickness), 0.m());
 
     let hinge_hole = Cylinder::from_radius(hinge_radius, depth + thickness)
@@ -30,15 +29,15 @@ pub fn construct() -> Part {
 
     let mount_hole = Cylinder::from_radius(mount_radius, thickness * 2.);
 
-    part.subtract(&hinge_hole)
-        .subtract(&mount_hole.move_by(depth / 2. - thickness, mount_distance, thickness / 2.))
-        .subtract(&mount_hole.move_by(depth / 2. - thickness, -mount_distance, thickness / 2.))
-        .subtract(&mount_hole.move_by(-depth / 2. + thickness, mount_distance, thickness / 2.))
+    part.subtract(&hinge_hole)?
+        .subtract(&mount_hole.move_by(depth / 2. - thickness, mount_distance, thickness / 2.))?
+        .subtract(&mount_hole.move_by(depth / 2. - thickness, -mount_distance, thickness / 2.))?
+        .subtract(&mount_hole.move_by(-depth / 2. + thickness, mount_distance, thickness / 2.))?
         .subtract(&mount_hole.move_by(-depth / 2. + thickness, -mount_distance, thickness / 2.))
 }
 
 fn main() {
-    let part = construct();
-    part.write_stl_with_tolerance("examples/01_hinge.stl", 0.01)
+    let part = construct().expect("could not construct part");
+    part.write_stl_with_tolerance("examples/01_hinge.stl", 0.01.m())
         .expect("could not write part to .STL");
 }

@@ -1,6 +1,3 @@
-use cxx::UniquePtr;
-use opencascade_sys::ffi;
-
 use crate::{Dir, Error, Length, Point, dir, point};
 
 /// An axis in space.
@@ -177,9 +174,5 @@ impl Axis<3> {
     /// Return the `Axis<3>` identical to the z-axis at the origin in reverse direction.
     pub fn neg_z() -> Self {
         Self::new(point!(0, 0, 0), dir!(0, 0, -1))
-    }
-
-    pub(crate) fn to_occt_ax1(self) -> UniquePtr<ffi::gp_Ax1> {
-        ffi::gp_Ax1_ctor(&self.origin.to_occt_point(), &self.direction.to_occt_dir())
     }
 }

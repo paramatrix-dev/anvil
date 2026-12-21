@@ -1,11 +1,9 @@
 use core::f64::consts::TAU;
 
-use cxx::UniquePtr;
-use opencascade_sys::ffi;
 use uom::si::angle::degree;
 use uom::si::length::meter;
 
-use crate::{Angle, Axis, Dir, Error, Length, Plane, Point};
+use crate::{Angle, Axis, Dir, Error, Length, Point};
 
 /// A one-dimensional object in two-dimensional space.
 #[derive(Debug, PartialEq, Clone)]
@@ -143,37 +141,6 @@ impl Edge {
                 (*end - *start).x().get::<meter>(),
                 (*end - *start).y().get::<meter>(),
             ]),
-        }
-    }
-
-    pub(crate) fn to_occt(&self, plane: Plane) -> Option<UniquePtr<ffi::TopoDS_Edge>> {
-        if self.len() == Length::new::<meter>(0.) {
-            return None;
-        }
-        match self {
-            Self::Arc(start, mid, end) => {
-                let make_arc = ffi::GC_MakeArcOfCircle_point_point_point(
-                    &start.to_3d(plane).to_occt_point(),
-                    &mid.to_3d(plane).to_occt_point(),
-                    &end.to_3d(plane).to_occt_point(),
-                );
-                Some(ffi::TopoDS_Edge_to_owned(
-                    ffi::BRepBuilderAPI_MakeEdge_HandleGeomCurve(
-                        &ffi::new_HandleGeomCurve_from_HandleGeom_TrimmedCurve(
-                            &ffi::GC_MakeArcOfCircle_Value(&make_arc),
-                        ),
-                    )
-                    .pin_mut()
-                    .Edge(),
-                ))
-            }
-            Self::Line(start, end) => {
-                let mut constructor = ffi::BRepBuilderAPI_MakeEdge_gp_Pnt_gp_Pnt(
-                    &start.to_3d(plane).to_occt_point(),
-                    &end.to_3d(plane).to_occt_point(),
-                );
-                Some(ffi::TopoDS_Edge_to_owned(constructor.pin_mut().Edge()))
-            }
         }
     }
 }

@@ -1,6 +1,3 @@
-use cxx::UniquePtr;
-use opencascade_sys::ffi;
-
 use crate::Part;
 
 use super::face::Face;
@@ -15,67 +12,33 @@ use super::face::Face;
 ///     // ...
 /// }
 /// ```
-pub enum FaceIterator {
-    /// A FaceIterator that is not empty.
-    NotEmpty(Part, UniquePtr<ffi::TopExp_Explorer>),
-    /// A FaceIterator from an empty shape.
-    Empty,
-}
+pub struct FaceIterator(std::vec::IntoIter<Face>);
 
 impl Iterator for FaceIterator {
     type Item = Face;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::NotEmpty(_, explorer) => {
-                if explorer.More() {
-                    let face = ffi::TopoDS_cast_to_face(explorer.Current());
-                    let face = Face::from_occt(face);
-                    explorer.pin_mut().Next();
-                    Some(face)
-                } else {
-                    None
-                }
-            }
-            Self::Empty => None,
-        }
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
     }
 }
-impl ExactSizeIterator for FaceIterator {
-    fn len(&self) -> usize {
-        match self {
-            Self::NotEmpty(_, _) => {
-                let mut len = 0;
-                for _ in self.clone_without_position() {
-                    len += 1;
-                }
-                len
-            }
-            Self::Empty => 0,
-        }
-    }
-}
+impl ExactSizeIterator for FaceIterator {}
 impl FaceIterator {
     /// Return `true` if this `FaceIterator` has a length of 0.
     pub fn is_empty(self) -> bool {
         self.len() == 0
     }
-    fn clone_without_position(&self) -> Self {
-        match self {
-            Self::NotEmpty(part, _) => part.faces(),
-            Self::Empty => Self::Empty,
-        }
-    }
 }
 impl From<&Part> for FaceIterator {
     fn from(value: &Part) -> Self {
-        match &value.inner {
-            Some(inner) => {
-                let explorer = ffi::TopExp_Explorer_ctor(inner, ffi::TopAbs_ShapeEnum::TopAbs_FACE);
-                Self::NotEmpty(value.clone(), explorer)
-            }
-            None => Self::Empty,
-        }
+        let faces: Vec<Face> = match &value.inner {
+            Some(inner) => Face::all_of(inner),
+            None => vec![],
+        };
+        Self(faces.into_iter())
     }
 }
 
@@ -103,6 +66,13 @@ mod tests {
             .map(|face| RenderMesh::try_from((face, 1.mm())).unwrap().area())
             .sum();
         assert_relative_eq!(total_area, 6. * PI, max_relative = 1e-2);
+    }
+
+    #[test]
+    fn len_is_number_of_remaining_faces() {
+        let mut faces = Cylinder::from_radius(1.m(), 2.m()).faces();
+        faces.next();
+        assert_eq!(faces.len(), 2);
     }
 
     #[test]

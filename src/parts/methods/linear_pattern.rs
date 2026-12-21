@@ -1,4 +1,4 @@
-use crate::{Axis, Part, Point};
+use crate::{Axis, Error, Part, Point};
 
 impl Part {
     /// Create multiple instances of the `Part` spaced evenly until a point.
@@ -11,33 +11,34 @@ impl Part {
     ///
     /// let cuboid = Cuboid::from_dim(1.m(), 1.m(), 1.m());
     /// assert_eq!(
-    ///     cuboid.linear_pattern(point!(4.m(), 0.m(), 0.m()), 5),
+    ///     cuboid.linear_pattern(point!(4.m(), 0.m(), 0.m()), 5)?,
     ///     cuboid
-    ///         .add(&cuboid.move_to(point!(1.m(), 0.m(), 0.m())))
-    ///         .add(&cuboid.move_to(point!(2.m(), 0.m(), 0.m())))
-    ///         .add(&cuboid.move_to(point!(3.m(), 0.m(), 0.m())))
-    ///         .add(&cuboid.move_to(point!(4.m(), 0.m(), 0.m())))
-    /// )
+    ///         .add(&cuboid.move_to(point!(1.m(), 0.m(), 0.m())))?
+    ///         .add(&cuboid.move_to(point!(2.m(), 0.m(), 0.m())))?
+    ///         .add(&cuboid.move_to(point!(3.m(), 0.m(), 0.m())))?
+    ///         .add(&cuboid.move_to(point!(4.m(), 0.m(), 0.m())))?
+    /// );
+    /// # Ok::<(), anvil::Error>(())
     /// ```
-    pub fn linear_pattern(&self, until: Point<3>, instances: u8) -> Self {
+    pub fn linear_pattern(&self, until: Point<3>, instances: u8) -> Result<Self, Error> {
         if instances < 2 {
-            return self.clone();
+            return Ok(self.clone());
         }
         let start = match self.center() {
             Ok(p) => p,
-            Err(_) => return self.clone(),
+            Err(_) => return Ok(self.clone()),
         };
         let axis = match Axis::<3>::between(start, until) {
             Ok(axis) => axis,
-            Err(_) => return self.clone(),
+            Err(_) => return Ok(self.clone()),
         };
 
         let len_step = start.distance_to(until) / (instances - 1) as f64;
         let mut new_part = self.clone();
         for instance in 1..instances {
-            new_part = new_part.add(&self.move_to(axis.point_at(len_step * instance as f64)));
+            new_part = new_part.add(&self.move_to(axis.point_at(len_step * instance as f64)))?;
         }
-        new_part
+        Ok(new_part)
     }
 }
 
@@ -51,7 +52,7 @@ mod tests {
     #[test]
     fn instances_do_not_overlap() {
         let cube = Cube::from_size(1.m());
-        let pattern = cube.linear_pattern(point!(6.m(), 0.m(), 0.m()), 4);
+        let pattern = cube.linear_pattern(point!(6.m(), 0.m(), 0.m()), 4).unwrap();
         assert_relative_eq!(
             pattern.volume().get::<cubic_meter>(),
             4.,
@@ -60,22 +61,28 @@ mod tests {
         assert_eq!(
             pattern,
             cube.add(&cube.move_to(point!(2.m(), 0.m(), 0.m())))
+                .unwrap()
                 .add(&cube.move_to(point!(4.m(), 0.m(), 0.m())))
+                .unwrap()
                 .add(&cube.move_to(point!(6.m(), 0.m(), 0.m())))
+                .unwrap()
         )
     }
 
     #[test]
     fn single_instance() {
         let cube = Cube::from_size(1.m());
-        assert_eq!(cube.linear_pattern(point!(6.m(), 0.m(), 0.m()), 1), cube)
+        assert_eq!(
+            cube.linear_pattern(point!(6.m(), 0.m(), 0.m()), 1),
+            Ok(cube)
+        )
     }
 
     #[test]
     fn empty() {
         assert_eq!(
             Part::empty().linear_pattern(point!(1.m(), 0.m(), 0.m()), 4),
-            Part::empty()
+            Ok(Part::empty())
         )
     }
 }

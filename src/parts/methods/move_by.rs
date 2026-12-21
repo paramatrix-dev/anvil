@@ -16,11 +16,10 @@ impl Part {
     /// )
     /// ```
     pub fn move_by(&self, dx: Length, dy: Length, dz: Length) -> Self {
-        let center = match self.center() {
-            Ok(c) => c,
-            Err(_) => return self.clone(),
-        };
-        self.move_to(center + point!(dx, dy, dz))
+        match &self.inner {
+            Some(inner) => Self::from_solid(Some(inner.translated(point!(dx, dy, dz)))),
+            None => Self { inner: None },
+        }
     }
 }
 

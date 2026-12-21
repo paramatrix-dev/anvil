@@ -1,6 +1,4 @@
-use crate::{Length, Part, core::is_zero};
-use opencascade_sys::ffi;
-use uom::si::length::meter;
+use crate::{Length, Part, core::is_zero, parts::Solid};
 
 /// Builder for a spherical `Part`.
 ///
@@ -22,7 +20,8 @@ impl Sphere {
     /// assert_eq!(part.center(), Ok(Point::<3>::origin()));
     /// assert_relative_eq!(
     ///     part.volume().value,
-    ///     Volume::new::<cubic_meter>(4.188790204786391).value
+    ///     Volume::new::<cubic_meter>(4.188790204786391).value,
+    ///     max_relative = 1e-12
     /// );
     /// ```
     pub fn from_radius(radius: Length) -> Part {
@@ -30,10 +29,7 @@ impl Sphere {
             return Part::empty();
         }
 
-        let axis = ffi::gp_Ax2_ctor(&ffi::new_point(0., 0., 0.), &ffi::gp_Dir_ctor(0., 0., 1.));
-        let mut make_sphere =
-            ffi::BRepPrimAPI_MakeSphere_ctor(&axis, radius.get::<meter>(), std::f64::consts::TAU);
-        Part::from_occt(make_sphere.pin_mut().Shape())
+        Part::from_solid(Solid::sphere(radius))
     }
     /// Construct a centered spherical `Part` from a given diameter.
     ///
@@ -48,7 +44,8 @@ impl Sphere {
     /// assert_eq!(part.center(), Ok(Point::<3>::origin()));
     /// assert_relative_eq!(
     ///     part.volume().value,
-    ///     Volume::new::<cubic_meter>(0.5235987755982989).value
+    ///     Volume::new::<cubic_meter>(0.5235987755982989).value,
+    ///     max_relative = 1e-12
     /// );
     /// ```
     pub fn from_diameter(diameter: Length) -> Part {
